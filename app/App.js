@@ -12,6 +12,7 @@ import {
   Image,
   Linking,
   PanResponder,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -734,6 +735,14 @@ function AppContent() {
 
   async function openCamera(slot) {
     const permission = cameraPermission?.granted ? cameraPermission : await requestCameraPermission();
+    if (Platform.OS === "web") {
+      const dataUrl = await pickWebCameraPhoto();
+      if (dataUrl) {
+        setCapturedUri(dataUrl);
+        setCameraVisible(true);
+      }
+      return;
+    }
     if (!permission?.granted) {
       Alert.alert("Camera permission required");
       return;
@@ -1383,6 +1392,25 @@ function AppContent() {
     </SafeAreaView>
   );
 }
+
+
+const pickWebCameraPhoto = () =>
+  new Promise((resolve) => {
+    if (typeof document === "undefined") return resolve(null);
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.setAttribute("capture", "environment");
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      if (!file) return resolve(null);
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  });
 
 export default function App() {
   return (

@@ -11,6 +11,7 @@ The standalone **Material Database Editor** runs on port **`8088`** (`http://<pr
 
 ## Spoolman Integration & Live Online Check
 * **Live Online Status Indicator:** Continuously checks whether your configured Spoolman server (`Settings -> Spoolman External Database`) is reachable and displays a live green/red status dot on the top bar button. Sync actions are safely blocked if Spoolman is offline.
+* **Zero-Config CFS Slot Auto-Mapping (`Slots ↔ Spools`):** All four CFS slots (`1A`–`1D`) default to **`Auto (RFID/Color)`** out of the box—no initial setup or saving is required. Once your Spoolman server is configured in Settings, inserting an RFID-tagged spool automatically matches it by material and color and deducts filament usage during prints (with offline buffering if Spoolman is temporarily unreachable). The **`Slots ↔ Spools`** modal only needs to be opened if you want to manually pin a non-RFID spool to a specific slot.
 * **Three Sync Modes (`Settings -> Sync Behavior`):**
   * **`Select & Push` (Default):** Manual mode. Clicking **`Spoolman: Select & Push`** opens a selection list to pick which profiles to push to Spoolman.
   * **`AutoPush`:** Automatically pushes newly added, cloned, edited, or imported filaments (`90001+`) to Spoolman. Deletions leave Spoolman untouched unless explicitly checked in the removal confirmation dialog.

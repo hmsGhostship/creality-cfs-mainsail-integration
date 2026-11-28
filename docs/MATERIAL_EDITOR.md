@@ -1,0 +1,18 @@
+# CFS-C Material Database Editor & Spoolman Sync (Port 8088)
+
+The standalone **Material Database Editor** runs on port **`8088`** (`http://<printer-ip>:8088`) and edits `/usr/data/creality/gui/config/material_database.json` directly—synchronizing all custom profiles (`90001+`) live with both the **Creality Touchscreen** and the **Mainsail/Fluidd CFS-C Panel**.
+
+## Core Features
+* **Custom Filament Profiles (`90001+`):** Create, clone, edit, and delete custom brands, materials, nozzle/bed temperatures, volumetric speeds, and drying presets while keeping factory profiles safe.
+* **OrcaSlicer JSON Import:** Drag-and-drop or select multiple OrcaSlicer `.json` filament presets (with automatic CF/GF abrasive safety filter).
+* **Windows Batch Sender & Backups:** Export a pre-configured `Send_Filament_to_K1C.bat` or download full `.json` database backups.
+
+## Spoolman Integration & Live Online Check
+* **Live Online Status Indicator:** Continuously checks whether your configured Spoolman server (`Settings -> Spoolman External Database`) is reachable and displays a live green/red status dot on the top bar button. Sync actions are safely blocked if Spoolman is offline.
+* **Three Sync Modes (`Settings -> Sync Behavior`):**
+  * **`Select & Push` (Default):** Manual mode. Clicking **`Spoolman: Select & Push`** opens a selection list to pick which profiles to push to Spoolman.
+  * **`AutoPush`:** Automatically pushes newly added, cloned, edited, or imported filaments (`90001+`) to Spoolman. Deletions leave Spoolman untouched unless explicitly checked in the removal confirmation dialog.
+  * **`AutoSync`:** Full automatic synchronization. Switching to `AutoSync` or saving/deleting profiles syncs all custom `90001+` profiles and removes deleted `Creality DB ID` entries from Spoolman (pre-checked in the confirmation modal).
+
+## Automatic Multi-Language Support (21 Languages)
+* Automatically detects the active **Mainsail** or **Fluidd** UI language (with browser locale fallback) and translates all controls, tables, and dialogs across all 21 Mainsail/Fluidd languages—or lets you choose a fixed language in **Settings -> Language / Sprache**.

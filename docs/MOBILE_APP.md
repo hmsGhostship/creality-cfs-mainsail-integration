@@ -1,28 +1,34 @@
-# K1C CFS-C CFS-C Mobile App (Expo / iOS & Android)
+# CFS-C Mobile App Guide (iOS & Android)
 
-The `app/` directory contains a React Native / CFS-C Expo Go app for managing your K1C CFS-C slots (`1A`–`1D`), chamber temperature/humidity, filament feed/retract actions, camera color picking, and direct access to the **Material Database Editor**.
+The **CFS-C Mobile App** (`app/`) lets you monitor and control all 4 CFS-C slots (`1A`–`1D`), sample real spool colors with your phone's camera, and jump straight to the K1C Material Database Editor (`:8088`) from iOS or Android.
 
-## Running the App (PC / Mac / Linux)
+---
 
-```bash
-cd creality-cfs-mainsail-integration/app
-npm install
-npm start
-```
+## Option A: Self-Hosted Web App on Proxmox / Linux (Recommended — No Expo Account)
 
-Scan the displayed QR code with **Expo Go** on Android or iOS (make sure your phone is on the same Wi-Fi network as your printer).
-
-### WSL2 / Firewall / iOS Tip (`npm run tunnel`)
-If your phone cannot connect directly over LAN (for example when running inside **WSL2 NAT** on Windows), start the server in tunnel mode instead (requires a free Expo account via `npx expo login` on your PC and inside Expo Go):
+The 1-command installer builds a standalone web bundle (`npx expo export --platform web`) and serves it 24/7 via `systemd` on port **`8081`**:
 
 ```bash
-npm run tunnel
+apt update && apt install -y curl
+bash -c "\$(curl -fsSL https://raw.githubusercontent.com/hmsGhostship/creality-cfs-mainsail-integration/main/tools/install_proxmox_app.sh)"
 ```
 
-*(Alternatively, you can host the `app/` folder in a small Debian/Ubuntu **Proxmox LXC** container on your local LAN with its own IP address—no tunnel or Expo account is required on a bridged LAN IP.)*
+1. Open **`http://<SERVER-IP>:8081`** in **Safari** (iOS) or **Chrome** (Android) on the same Wi-Fi network.
+2. Add your printer's LAN IP (e.g. `192.168.178.88`) inside the app—it connects directly to the printer's CFS-C WebSocket (`ws://<PRINTER-IP>:9999`).
+3. Tap **Share -> Add to Home Screen** (iOS) or **Menu -> Add to Home Screen** (Android) for a native full-screen app icon.
+4. Tap the **Camera** icon next to any slot color swatch to snap a photo of a filament spool and automatically extract its hex color.
 
-## Features in the Mobile App
-* **Multi-Printer Management:** Add multiple K1C 2025 printers by name and local IP address.
-* **Live Slot Control:** View active materials, colors, chamber humidity/temperature, and trigger **Feed / Switch / Retract**.
-* **Camera Color Picker:** Snap a photo of any filament spool to sample its exact hex color directly into the slot.
-* **Open Material DB Button:** Tap **Open Material DB** below the chamber sensors to open your printer's Material Database Editor (`http://<printer-ip>:8088`) directly on your phone.
+---
+
+## Option B: Running Locally via Expo Go (Requires Free Expo Account)
+
+If you prefer running the live Metro dev server on Windows, macOS, or Linux with **Expo Go**:
+
+1. Install **Node.js 22 LTS** and sign in to a free Expo account (`npx expo login` in the terminal and log into the same account in **Expo Go** on your phone).
+2. Install dependencies and start the LAN server inside `app/`:
+   ```bash
+   cd app
+   npm install
+   npx expo start --lan --port 8081
+   ```
+3. Open **Expo Go** on your phone (on the same Wi-Fi network) and select the server or open `exp://<PC-IP>:8081`.

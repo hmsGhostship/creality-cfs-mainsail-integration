@@ -18,7 +18,7 @@ apt-get install -y -qq curl git ca-certificates gnupg python3
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 22 ]; then
   echo "Installing Node.js 22 LTS..."
-  curl -fsSR https://deb.nodesource.com/setup_22.x | bash -
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y -qq nodejs
 fi
 

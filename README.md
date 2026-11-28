@@ -30,6 +30,8 @@ Standalone multi-material integration for **Creality K1C (2025 Series)** printer
 
 ## 📚 Documentation & Manuals
 
+* **[🏠 Proxmox LXC Setup Guide (Spoolman & Mobile App)](docs/PROXMOX_SETUP.md)**
+  * 24/7 Docker installation for Spoolman (`:7912`) and `systemd` service for the Expo Go companion app (`:8081`) without cloud tunnels.
 * **[🗄️ Material Database Editor & Spoolman Sync Guide](docs/MATERIAL_EDITOR.md)**
   * Custom `90001+` profiles, OrcaSlicer JSON import, live Spoolman online check, `Select & Push` / `AutoPush` / `AutoSync` modes, and 21-language auto-translation.
 * **[📱 Mobile Companion App Guide (Expo Go / iOS / Android)](docs/MOBILE_APP.md)**

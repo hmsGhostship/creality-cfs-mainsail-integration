@@ -1,6 +1,6 @@
-# K1C CFS-C Mobile Companion App (Expo / iOS & Android)
+# K1C CFS-C K1C CFS-C Mobile App (Expo / iOS & Android)
 
-The `app/` directory contains a React Native / Expo Go companion app for managing your K1C CFS-C slots (`1A`–`1D`), chamber temperature/humidity, filament feed/retract actions, camera color picking, and direct access to the **Material Database Editor**.
+The `app/` directory contains a React Native / K1C CFS-C Expo Go app for managing your K1C CFS-C slots (`1A`–`1D`), chamber temperature/humidity, filament feed/retract actions, camera color picking, and direct access to the **Material Database Editor**.
 
 ## Running the App (PC / Mac / Linux)
 

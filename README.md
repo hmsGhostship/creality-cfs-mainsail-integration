@@ -24,17 +24,17 @@ Standalone multi-material integration for **Creality K1C (2025 Series)** printer
 * **Native Mainsail & Fluidd CFS-C Panel:** Live slot status (`1A`–`1D`), spool color/material editing, feed/switch/retract controls, RFID remaining filament estimation, and automatic 21-language UI translation.
 * **`Map & Print` & Slicer Upload Gate:** Intercepts slicer uploads (`:4409` Mainsail / `:4408` Fluidd) to match G-Code filaments by color and material to loaded CFS-C slots before printing starts.
 * **Material Database Editor (`:8088`):** Manage custom `90001+` profiles, import OrcaSlicer JSONs, and sync with **Spoolman** (`Select & Push`, `AutoPush`, `AutoSync`).
-* **Mobile Companion App (`app/`):** Control CFS-C slots, sample spool colors via phone camera, and open the Material DB directly from iOS or Android.
+* **K1C CFS-C Mobile App (`app/`):** Control CFS-C slots, sample spool colors via phone camera, and open the Material DB directly from iOS or Android.
 
 ---
 
 ## 📚 Documentation & Manuals
 
 * **[🏠 Proxmox LXC Setup Guide (Spoolman & Mobile App)](docs/PROXMOX_SETUP.md)**
-  * 24/7 Docker installation for Spoolman (`:7912`) and `systemd` service for the Expo Go companion app (`:8081`) without cloud tunnels.
+  * 24/7 Docker installation for Spoolman (`:7912`) and `systemd` service for the K1C CFS-C Expo Go app (`:8081`) without cloud tunnels.
 * **[🗄️ Material Database Editor & Spoolman Sync Guide](docs/MATERIAL_EDITOR.md)**
   * Custom `90001+` profiles, OrcaSlicer JSON import, live Spoolman online check, `Select & Push` / `AutoPush` / `AutoSync` modes, and 21-language auto-translation.
-* **[📱 Mobile Companion App Guide (Expo Go / iOS / Android)](docs/MOBILE_APP.md)**
+* **[📱 K1C CFS-C Mobile App Guide (Expo Go / iOS / Android)](docs/MOBILE_APP.md)**
   * Installation on PC/Mac/Proxmox, `npm run tunnel` for WSL2 & iOS, camera color picker, and the `Open Material DB` shortcut.
 
 ---

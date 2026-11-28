@@ -18,7 +18,7 @@ apt-get install -y -qq curl git ca-certificates gnupg
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]; then
   echo "Installing Node.js 20 LTS..."
-  curl -fsSL https://nodesource.com | bash -
+  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
   apt-get install -y -qq nodejs
 fi
 

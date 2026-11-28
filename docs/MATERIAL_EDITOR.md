@@ -2,6 +2,8 @@
 
 The standalone **Material Database Editor** runs on port **`8088`** (`http://<printer-ip>:8088`) and edits `/usr/data/creality/gui/config/material_database.json` directly—synchronizing all custom profiles (`90001+`) live with both the **Creality Touchscreen** and the **Mainsail/Fluidd CFS-C Panel**.
 
+<img width="1190" height="782" alt="grafik" src="https://github.com/user-attachments/assets/9a7d6143-74bf-47ca-8288-879f6861b8a0" />
+
 ## Core Features
 * **Custom Filament Profiles (`90001+`):** Create, clone, edit, and delete custom brands, materials, nozzle/bed temperatures, volumetric speeds, and drying presets while keeping factory profiles safe.
 * **OrcaSlicer JSON Import:** Drag-and-drop or select multiple OrcaSlicer `.json` filament presets (with automatic CF/GF abrasive safety filter).

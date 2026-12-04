@@ -950,6 +950,7 @@
   }
 
   let latestBoxInfoList = [];
+  window.__k1cSmSlots = window.__k1cSmSlots || [];
   function computeSlotRemaining(slot) {
     if (!slot || !slot.present || slot.is_holder) return null;
     var idx = (slot.material_index != null && slot.material_index !== "" && !isNaN(Number(slot.material_index)) && Number(slot.material_index) >= 0) ? Number(slot.material_index) : -1;
@@ -958,25 +959,37 @@
       if (sm) idx = "ABCD".indexOf(sm[1].toUpperCase());
     }
     var bi = (Array.isArray(latestBoxInfoList) && idx >= 0 && idx < latestBoxInfoList.length) ? latestBoxInfoList[idx] : null;
-    if (!bi || (Number(bi.editable) !== 0 && !String(bi.vender || "").trim()) || Number(bi.total_len || 0) <= 0) return null;
-
-    var raw = slot.raw || {};
-    var totalLen = Number(bi.total_len || raw.total_len || raw.totalMaterialLength || 0);
-    var usedLen = Number(slot.used_material_length || raw.usedMaterialLength || 0);
-    var pct = bi.percent != null ? Number(bi.percent) : (raw.percent != null ? Number(raw.percent) : null);
-
-    if (totalLen > 0 && usedLen > 0) {
-      pct = Math.max(0, Math.min(100, Math.round(((totalLen - usedLen) / totalLen) * 100)));
+    if (bi && (Number(bi.editable) === 0 || String(bi.vender || "").trim()) && Number(bi.total_len || 0) > 0) {
+      var raw = slot.raw || {};
+      var totalLen = Number(bi.total_len || raw.total_len || raw.totalMaterialLength || 0);
+      var usedLen = Number(slot.used_material_length || raw.usedMaterialLength || 0);
+      var pct = bi.percent != null ? Number(bi.percent) : (raw.percent != null ? Number(raw.percent) : null);
+      if (totalLen > 0 && usedLen > 0) {
+        pct = Math.max(0, Math.min(100, Math.round(((totalLen - usedLen) / totalLen) * 100)));
+      }
+      if (pct != null && !isNaN(pct) && pct > 0) {
+        pct = Math.max(0, Math.min(100, Math.round(pct)));
+        var totalMeters = totalLen > 5000 ? (totalLen / 1000.0) : totalLen;
+        var estTotalGrams = Math.round(totalMeters * 2.98);
+        var grams = estTotalGrams > 0 ? Math.max(0, Math.round(estTotalGrams * (pct / 100.0))) : null;
+        var remMeters = totalMeters > 0 ? Math.round(totalMeters * (pct / 100.0)) : null;
+        return { pct: pct, grams: grams, meters: remMeters, totalMeters: Math.round(totalMeters), hasRfid: true, source: "RFID" };
+      }
     }
-    if (pct == null || isNaN(pct) || pct <= 0) return null;
-    pct = Math.max(0, Math.min(100, Math.round(pct)));
 
-    var totalMeters = totalLen > 5000 ? (totalLen / 1000.0) : totalLen;
-    var estTotalGrams = Math.round(totalMeters * 2.98);
-    var grams = estTotalGrams > 0 ? Math.max(0, Math.round(estTotalGrams * (pct / 100.0))) : null;
-    var remMeters = totalMeters > 0 ? Math.round(totalMeters * (pct / 100.0)) : null;
-    return { pct: pct, grams: grams, meters: remMeters, totalMeters: Math.round(totalMeters), hasRfid: true };
+    // Fallback: Füllstand aus Spoolman-Zuordnung (auto oder manuell) anzeigen
+    var slotCode = String(slot.slot || "").toUpperCase();
+    var smSlot = (window.__k1cSmSlots || []).find(function (x) { return String(x.slot || "").toUpperCase() === slotCode; });
+    if (smSlot && smSlot.remaining_weight != null && !isNaN(Number(smSlot.remaining_weight))) {
+      var remG = Math.max(0, Math.round(Number(smSlot.remaining_weight)));
+      var initG = Number(smSlot.initial_weight || 1000);
+      if (initG <= 0) initG = 1000;
+      var smPct = Math.max(0, Math.min(100, Math.round((remG / initG) * 100)));
+      return { pct: smPct, grams: remG, meters: null, totalMeters: null, hasRfid: false, source: "SM" };
+    }
+    return null;
   }
+
 
   function openEditModal(slot) {
     closeModal();
@@ -1600,7 +1613,8 @@
         fill.style.cssText = "height:100%;width:" + rem.pct + "%;background:" + (rem.pct <= 15 ? "#ff6b6b" : normalizeColor(slot.color)) + ";";
         bar.appendChild(fill);
         var lbl = document.createElement("span");
-        lbl.textContent = (rem.hasRfid ? "RFID · " : "") + rem.pct + "%" + (rem.grams != null ? " (~" + rem.grams + "g)" : "");
+        var prefix = rem.source ? (rem.source + " · ") : (rem.hasRfid ? "RFID · " : "");
+        lbl.textContent = prefix + rem.pct + "%" + (rem.grams != null ? " (" + (rem.source === "SM" ? "" : "~") + rem.grams + "g)" : "");
         remWrap.appendChild(bar);
         remWrap.appendChild(lbl);
         info.appendChild(remWrap);
@@ -1721,7 +1735,7 @@
         });
         render(latestSlots, latestConnected);
       }
-    } catch (e) {} finally { __smBannerBusy = false; }
+    } catch (e) {}
   }
 
   function poll() {
@@ -2493,6 +2507,8 @@ if (!window.__cfsHttpStartInterceptor) {
 
       var stRes = await fetch(baseUrl + "/api/spoolman_status", { method: "POST", body: "{}" }).then(function (r) { return r.json(); });
       var slRes = await fetch(baseUrl + "/api/spoolman_slots", { method: "POST", body: "{}" }).then(function (r) { return r.json(); });
+      window.__k1cSmSlots = (slRes && Array.isArray(slRes.slots)) ? slRes.slots : [];
+      if (typeof render === "function" && latestSlots.length) render(latestSlots, latestConnected);
       var q = (slRes && slRes.queued) || {};
       var qMm = Object.keys(q).reduce(function (a, k) { return a + (Number(q[k]) || 0); }, 0);
       if (!root) return;

@@ -741,7 +741,11 @@
     saveButton.textContent = window.__k1cI18n ? __k1cI18n.t("saving") : "Saving";
     try {
       const normalizedType = String(draft.type || "").trim().toUpperCase();
-      const preset = findPresetByTypeAndName(normalizedType, draft.name) || MATERIAL_PRESETS[normalizedType] || null;
+            const normalizedVendor = String(draft.vendor || "").trim().toLowerCase();
+      const preset = listPresetsForType(normalizedType).find(function (p) {
+        return String(p.name || "").trim().toLowerCase() === String(draft.name || "").trim().toLowerCase() &&
+               (!normalizedVendor || String(p.vendor || "").trim().toLowerCase() === normalizedVendor);
+      }) || findPresetByTypeAndName(normalizedType, draft.name) || MATERIAL_PRESETS[normalizedType] || null;
       const resolvedMinTemp = preset ? preset.temp_min : draft.temp_min;
       const resolvedMaxTemp = preset ? preset.temp_max : draft.temp_max;
       const resolvedRfid = preset && preset.rfid ? preset.rfid : String((slot.raw && slot.raw.rfid) || slot.rfid || "");
@@ -1049,10 +1053,7 @@
       select.appendChild(option);
     });
 
-    const vendorInput = document.createElement("input");
-    vendorInput.type = "text";
-    vendorInput.value = slot.vendor || "";
-
+    const vendorSelect = document.createElement("select");
     const nameSelect = document.createElement("select");
 
     const tempMinInput = document.createElement("input");
@@ -1071,46 +1072,86 @@
 
     let materialDbId = String(slot.material_db_id || inferMaterialDbId(slot.type, slot.vendor, slot.name) || "");
 
-    function syncNameOptions(materialType, preferredName) {
+    function syncVendorOptions(materialType, preferredVendor) {
       const presets = listPresetsForType(materialType);
-      const currentName = String(preferredName || slot.name || "").trim();
+      const vendors = [];
+      presets.forEach(function (p) {
+        const v = String(p.vendor || "Generic").trim();
+        if (v && !vendors.some(function (x) { return x.toLowerCase() === v.toLowerCase(); })) {
+          vendors.push(v);
+        }
+      });
+      const pref = String(preferredVendor || "").trim();
+      if (pref && !vendors.some(function (x) { return x.toLowerCase() === pref.toLowerCase(); })) {
+        vendors.unshift(pref);
+      }
+      if (!vendors.length) vendors.push("Generic");
+      vendorSelect.innerHTML = "";
+      vendors.forEach(function (v) {
+        const option = document.createElement("option");
+        option.value = v;
+        option.textContent = v;
+        if (pref && v.toLowerCase() === pref.toLowerCase()) option.selected = true;
+        vendorSelect.appendChild(option);
+      });
+      if (!vendorSelect.value && vendors[0]) vendorSelect.value = vendors[0];
+    }
+
+    function syncNameOptions(materialType, vendor, preferredName) {
+      const allPresets = listPresetsForType(materialType);
+      const vLow = String(vendor || "").trim().toLowerCase();
+      let presets = allPresets.filter(function (p) {
+        return String(p.vendor || "").trim().toLowerCase() === vLow;
+      });
+      if (!presets.length) presets = allPresets;
+      const currentName = String(preferredName || "").trim();
       nameSelect.innerHTML = "";
       presets.forEach(function (preset) {
         const option = document.createElement("option");
         option.value = preset.name;
-        option.textContent = preset.display || preset.name;
-        if (currentName && currentName === preset.name) option.selected = true;
+        option.textContent = preset.name + (preset.custom ? " [Custom]" : "");
+        if (currentName && currentName.toLowerCase() === String(preset.name || "").trim().toLowerCase()) {
+          option.selected = true;
+        }
         nameSelect.appendChild(option);
       });
       if (!nameSelect.value && presets[0]) nameSelect.value = presets[0].name;
     }
 
-    function applyPreset(materialType, preferredName) {
-      syncNameOptions(materialType, preferredName);
-      const preset = findPresetByTypeAndName(materialType, nameSelect.value) || listPresetsForType(materialType)[0];
+    function applyPreset(materialType, preferredVendor, preferredName) {
+      syncVendorOptions(materialType, preferredVendor);
+      syncNameOptions(materialType, vendorSelect.value, preferredName);
+      const vLow = String(vendorSelect.value || "").trim().toLowerCase();
+      const nLow = String(nameSelect.value || "").trim().toLowerCase();
+      const allPresets = listPresetsForType(materialType);
+      const preset = allPresets.find(function (p) {
+        return String(p.vendor || "").trim().toLowerCase() === vLow &&
+               String(p.name || "").trim().toLowerCase() === nLow;
+      }) || findPresetByTypeAndName(materialType, nameSelect.value) || allPresets[0];
       if (!preset) return;
       materialDbId = String(preset.db_id || "");
-      vendorInput.value = preset.vendor;
-      nameSelect.value = preset.name;
       tempMinInput.value = preset.temp_min;
       tempMaxInput.value = preset.temp_max;
     }
 
     select.addEventListener("change", function () {
-      applyPreset(select.value, "");
+      applyPreset(select.value, vendorSelect.value, "");
+    });
+
+    vendorSelect.addEventListener("change", function () {
+      applyPreset(select.value, vendorSelect.value, "");
     });
 
     nameSelect.addEventListener("change", function () {
-      applyPreset(select.value, nameSelect.value);
+      applyPreset(select.value, vendorSelect.value, nameSelect.value);
     });
 
-    syncNameOptions(select.value, slot.name || "");
-    if (nameSelect.value) applyPreset(select.value, nameSelect.value);
+    applyPreset(select.value, slot.vendor || "", slot.name || "");
 
     const grid = document.createElement("div");
     grid.className = "k1c-cfs-edit-grid";
     grid.appendChild(createField("Type", select));
-    grid.appendChild(createField("Vendor", vendorInput));
+    grid.appendChild(createField("Vendor", vendorSelect));
     const nameField = createField("Name", nameSelect);
     nameField.classList.add("wide");
     grid.appendChild(nameField);
@@ -1134,9 +1175,9 @@
       saveSlot(
         slot,
         {
-          material_db_id: materialDbId || inferMaterialDbId(select.value, vendorInput.value, nameSelect.value),
+          material_db_id: materialDbId || inferMaterialDbId(select.value, vendorSelect.value, nameSelect.value),
           type: select.value,
-          vendor: vendorInput.value,
+          vendor: vendorSelect.value,
           name: nameSelect.value,
           temp_min: tempMinInput.value,
           temp_max: tempMaxInput.value,

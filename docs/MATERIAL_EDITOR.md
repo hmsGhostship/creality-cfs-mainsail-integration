@@ -20,7 +20,7 @@ The standalone **Material Database Editor** runs on port **`8088`** (`http://<pr
 ## Automatic Multi-Language Support (21 Languages)
 * Automatically detects the active **Mainsail** or **Fluidd** UI language (with browser locale fallback) and translates all controls, tables, and dialogs across all 21 Mainsail/Fluidd languages—or lets you choose a fixed language in **Settings -> Language / Sprache**.
 
-### Spoolman Slot Mapping, Auto-Location & Pre-Print Weight Guard
+### 🗄️ Spoolman Slot Mapping, Auto-Location & Pre-Print Weight Guard
 - **Slot Mapping with `[Location]` Tag (`CFS Slots ↔ Spoolman Spools`):** Each spool in the dropdown displays `#ID Vendor Name (Remainingg) [Location]`, making it easy to distinguish identical spools stored in different places.
 - **Automatic Spoolman Location Sync:** Whenever a spool is assigned to an active CFS-C slot (`1A`–`1D`), its `location` in Spoolman is automatically updated to `CFS-C 1A`–`1D` and reverted back to `Regal` (configurable via `default_spool_location`) once removed.
 - **Pre-Print Remaining Weight Guard:** Before starting a print, the slicer gate compares the G-Code's required filament weight (`; filament_used_g` / `; filament_used_mm` plus a `5 g` safety buffer) against the matched Spoolman spool's `remaining_weight`. If a slot lacks enough filament, auto-start is blocked and the **Map & Print** modal opens automatically.

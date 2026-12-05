@@ -1070,9 +1070,34 @@ def _flush_q(cfg):
         _save_sm_queue(q)
     except Exception: pass
 
+def _sync_spool_locations(cfg, st_now, raw_spools, last_loc):
+    try:
+        u = _sm_url(cfg)
+        def_loc = str(cfg.get("default_spool_location") or "Regal").strip() or "Regal"
+        active_by_id = {}
+        for s in st_now.get("slots", []):
+            rid = str(s.get("resolved_id") or "").strip()
+            if rid.isdigit():
+                active_by_id[rid] = f"CFS-C {s.get('slot')}"
+        for sp in raw_spools:
+            sid = str(sp.get("id") or "").strip()
+            if not sid.isdigit():
+                continue
+            cur_loc = str(sp.get("location") or "").strip()
+            target = active_by_id.get(sid)
+            if target:
+                if cur_loc != target and last_loc.get(sid) != target:
+                    _sm_req(u, f"/spool/{sid}", "PATCH", {"location": target})
+                    last_loc[sid] = target
+            elif cur_loc.startswith("CFS-C ") and last_loc.get(sid) != def_loc:
+                _sm_req(u, f"/spool/{sid}", "PATCH", {"location": def_loc})
+                last_loc[sid] = def_loc
+    except Exception:
+        pass
+
 def _start_spoolman_slot_watcher():
     def _w():
-        ls, lm, lo = None, None, False
+        ls, lm, lo, last_loc = None, None, False, {}
         while True:
             try:
                 cfg = load_settings()
@@ -1083,11 +1108,16 @@ def _start_spoolman_slot_watcher():
                     lo = on
                     sl = _active_slot()
                     tid = int(smap[sl]) if sl and str(smap.get(sl,"")).isdigit() else None
-                    if sl and not tid and on:
+                    if on:
                         st_now = get_spoolman_slots_state()
-                        m_sl = next((x for x in st_now.get("slots", []) if x.get("slot") == sl), {})
-                        if str(m_sl.get("resolved_id") or "").isdigit():
-                            tid = int(m_sl["resolved_id"])
+                        if sl and not tid:
+                            m_sl = next((x for x in st_now.get("slots", []) if x.get("slot") == sl), {})
+                            if str(m_sl.get("resolved_id") or "").isdigit():
+                                tid = int(m_sl["resolved_id"])
+                        try:
+                            _sync_spool_locations(cfg, st_now, _fetch_enriched_spools(cfg), last_loc)
+                        except Exception:
+                            pass
                     if tid and tid != ls:
                         r = _ureq.Request("http://localhost:7126/server/spoolman/spool_id", data=json.dumps({"spool_id": tid}).encode(), method="POST")
                         r.add_header("Content-Type", "application/json")

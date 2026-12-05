@@ -1,0 +1,2 @@
+2026-12-05 15:35:06.020 ERROR connect localhost:8088 failed! [http_client.cpp:444:http_client_connect]
+2026-12-05 15:39:59.123 ERROR connect localhost:8088 failed! [http_client.cpp:444:http_client_connect]

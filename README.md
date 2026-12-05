@@ -40,3 +40,9 @@ Standalone multi-material integration for **Creality K1C (2025 Series)** printer
 ---
 
 *Disclaimer: This software is provided "as is" without warranty of any kind. Use it at your own risk.*
+
+### 🆕 Recent Enhancements
+- **Cascading Vendor → Name Dropdown:** Selecting a **Vendor** in the Mainsail/Fluidd slot editor filters the **Name** list to matching profiles (and resets cleanly when switching back to all vendors).
+- **Spoolman Remaining Weight Fallback (`SM · xx%`):** Spools without physical RFID tags display live percentage and remaining grams from Spoolman directly on the CFS-C slot cards.
+- **Spoolman Auto-Location & Pre-Print Weight Check:** Automatically tracks spool locations (`CFS-C 1A`–`1D` ↔ `Regal`), blocks auto-start when remaining spool weight is below the G-Code requirement (`+ 5 g` buffer), and fixes single-extruder non-`T0` (`; filament: N`) mapping in **Map & Print**.
+- **Print-Safe `nexusp` Reload:** Reloads `CS56nexusp_service` automatically after profile edits when idle, or queues the restart safely until a running print completes.

@@ -156,7 +156,7 @@ write_local_injected_file() {
           print "if (!window.__k1c_cfs_loader_loaded) {"
           print "  window.__k1c_cfs_loader_loaded = true;"
           print "  const script = document.createElement(\"script\");"
-          print "  [\"/k1c-cfs-i18n.js\",\"/k1c-cfs-panel.js\",\"/k1c-console-filter.js\"].forEach(function(u){var s=document.createElement(\"script\");s.src=u+\"?ts=\"+Date.now();document.head.appendChild(s);});"
+          print "  [\"/k1c-cfs-i18n.js\",\"/k1c-cfs-panel.js\"].forEach(function(u){var s=document.createElement(\"script\");s.src=u+\"?ts=\"+Date.now();document.head.appendChild(s);});"
           print "  document.head.appendChild(script);"
           print "}"
           print "</script>"

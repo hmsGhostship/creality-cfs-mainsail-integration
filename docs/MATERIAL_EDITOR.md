@@ -29,3 +29,12 @@ The standalone **Material Database Editor** runs on port **`8088`** (`http://<pr
 - **CFS-C Active Slot Tracking & Comment Sync:** Detects the active loaded slot (`A`–`D`) directly from the CFS-C `box_info` state so Spoolman deducts filament usage reliably during prints, and propagates `Creality DB ID:` comments across all matching color variants and linked spools.
 
 - **Subtype-Aware Spoolman Sync:** Preserves exact material subtypes (`PLA+`, `ABS+`, `PLA-CF`, `PETG-CF`, etc.) derived from the profile name when pushing profiles to Spoolman, while keeping Creality's hardware base type (`PLA`, `ABS`, `PETG`) intact for CFS-C slot validation.
+
+## ⚙️ Editor Settings Overview (`⚙ Settings`)
+
+* **CFS-C Material Permissions (`Allow CF/GF`, `Allow Glow`, `Allow Soft TPU 85A/TPE`):** Disabled by default to protect the CFS-C PTFE tubes and feeder gears from abrasive or overly soft filaments. Enable only if you understand the wear/jam risks.
+* **Allow Editing Stock Profiles:** Keeps Creality factory presets (`01001`–`29001`) read-only by default (use **Clone** instead). Enable only if you intentionally want to modify factory entries.
+* **Auto-Reload CFS Service (`CS56nexusp_service`):** Automatically reloads `nexusp` after saving changes when idle, or safely queues the reload until an active print completes.
+* **Spoolman External Database (`Host/IP`, `Port`, `Sync Behavior`):** Connect your Spoolman server (`:7912`) and choose between `Select & Push` (manual), `AutoPush` (push on add/edit), or `AutoSync` (full two-way sync including deletions).
+* **OrcaSlicer Custom Path (optional — `Default Path` button):** Recommended when using **`Get_Orca_Filaments.bat`**. Click **Default Path** (`%APPDATA%\OrcaSlicer\user`) or enter a custom target folder so exported `.json` profiles are written directly into your active OrcaSlicer `user/<id>/filament` directory. If left empty (or if the path does not exist on the PC), `Get_Orca_Filaments.bat` opens a native Windows folder picker and creates a `K1C_CFS_Filaments` subfolder automatically.
+* **Language / Sprache:** Defaults to **`Auto (Mainsail / Fluidd / Browser)`** across all 21 supported languages (also applied automatically when downloading `Get_Orca_Filaments.bat`).

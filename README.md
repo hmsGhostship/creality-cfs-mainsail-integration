@@ -2,6 +2,9 @@
 
 Standalone multi-material integration for **Creality K1 Series** printers with the **CFS-C** material box *(verified on **2025 K1C / C13 board**; `S12` CFS-C models like `K1C_CFS-C`, `K1 SE_CFS-C`, and `K1 Max_CFS-C` share the `X2000E` firmware base but are currently untested)*—bringing native slot management, `Map & Print` slicer gating, a web-based Material Database Editor with Spoolman sync, and an Expo mobile companion app.
 
+
+> ⚠️ **Hardware Compatibility Note:** Verified on **Creality K1C (2025 Series / `C13` board)** (`1.1.0.27`). Other `S12` CFS-C models (`K1C_CFS-C`, `K1 SE_CFS-C`, `K1 Max_CFS-C`) share the `X2000E` firmware base, but are currently untested.
+
 ---
 
 ## 📋 Quick Start & Installation

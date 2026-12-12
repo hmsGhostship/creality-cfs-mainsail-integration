@@ -2600,7 +2600,7 @@ if (!window.__cfsHttpStartInterceptor) {
       syncFluiddSidebarLinks(baseUrl + "/", spoolmanUrl, isOnline, smT.offlineHint);
       document.querySelectorAll(".v-navigation-drawer a.v-list-item, nav a").forEach(function (navLink) {
         var txt = (navLink.textContent || "").trim();
-        if (txt === "Spoolman") {
+        if (txt === "Spoolman" || txt === "Spoolman DB") {
           navLink.style.opacity = isOnline ? "" : "0.4";
           navLink.style.pointerEvents = isOnline ? "" : "none";
           navLink.style.cursor = isOnline ? "" : "not-allowed";

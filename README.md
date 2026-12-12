@@ -1,6 +1,6 @@
 # Creality K1C (2025) CFS-C Mainsail/Fluidd Integration
 
-Standalone multi-material integration for **Creality K1C (2025 Series)** printers equipped with the **CFS-C** material box—bringing native slot management, `Map & Print` slicer gating, a web-based Material Database Editor with Spoolman sync, and an Expo mobile companion app.
+Standalone multi-material integration for **Creality K1 Series** printers (`K1`, `K1C`, `K1 SE`, `K1 Max` — both `2025_CFS-C` / `C13` and `S12` boards running Creality's unified `CFS-C` firmware) equipped with the **CFS-C** material box—bringing native slot management, `Map & Print` slicer gating, a web-based Material Database Editor with Spoolman sync, and an Expo mobile companion app.
 
 ---
 

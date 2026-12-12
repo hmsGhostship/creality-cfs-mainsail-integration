@@ -38,3 +38,8 @@ The standalone **Material Database Editor** runs on port **`8088`** (`http://<pr
 * **Spoolman External Database (`Host/IP`, `Port`, `Sync Behavior`):** Connect your Spoolman server (`:7912`) and choose between `Select & Push` (manual), `AutoPush` (push on add/edit), or `AutoSync` (full two-way sync including deletions).
 * **OrcaSlicer Custom Path (optional — `Default Path` button):** Recommended when using **`Get_Orca_Filaments.bat`**. Click **Default Path** (`%APPDATA%\OrcaSlicer\user`) or enter a custom target folder so exported `.json` profiles are written directly into your active OrcaSlicer `user/<id>/filament` directory. If left empty (or if the path does not exist on the PC), `Get_Orca_Filaments.bat` opens a native Windows folder picker and creates a `K1C_CFS_Filaments` subfolder automatically.
 * **Language / Sprache:** Defaults to **`Auto (Mainsail / Fluidd / Browser)`** across all 21 supported languages (also applied automatically when downloading `Get_Orca_Filaments.bat`).
+
+## 🔄 Recommended Workflow (Single Source of Truth)
+1. **Create or edit filament profiles in the Material Editor (`:8088`) first** (automatic Creality material IDs `04301+` / `05301+` / `07301+`).
+2. **Push to Spoolman (`Select & Push` or `AutoPush`):** Creates/updates the filament in Spoolman with exact vendor, name, subtype (`PLA+`, `ABS+`, `-CF`), temperatures, and `Creality DB ID:` comment—then in Spoolman simply create the individual physical spools (color, weight, location).
+3. **Export to OrcaSlicer (`Get_Orca_Filaments.bat`):** Syncs the `.json` presets into OrcaSlicer so slicer `filament_id` and temperatures always match the CFS-C database.

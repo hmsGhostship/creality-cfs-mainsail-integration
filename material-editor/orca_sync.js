@@ -427,15 +427,19 @@ async function checkOrcaDiffOnStartup() {
   if (!entries || !entries.length) return;
   const { nDiff, nNew, nMissing } = _computeOrcaDiffCounts(entries);
   let alertBar = document.getElementById('orcaDiffMainAlert');
-  if (nDiff + nNew + nMissing === 0) { if (alertBar) alertBar.remove(); return; }
   if (!alertBar) {
     alertBar = document.createElement('div');
     alertBar.id = 'orcaDiffMainAlert';
-    alertBar.style.cssText = 'background:#451a03;border:1px solid #d97706;color:#fde68a;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px';
     alertBar.onclick = () => openOrcaDiffSmart();
     const anchor = document.getElementById('orcaDropBar') || document.querySelector('.bar');
     if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(alertBar, anchor.nextSibling);
   }
+  if (nDiff + nNew + nMissing === 0) {
+    alertBar.style.cssText = 'background:#052e16;border:1px solid #166534;color:#86efac;border-radius:8px;padding:6px 12px;margin:8px 0;font-size:12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px';
+    alertBar.innerHTML = `<span><b>OrcaSlicer:</b> ${_tr('In Sync')} (0 ${_tr('Differences')})</span><span style="text-decoration:underline">${_tr('Compare with OrcaSlicer (Diff)...')}</span>`;
+    return;
+  }
+  alertBar.style.cssText = 'background:#451a03;border:1px solid #d97706;color:#fde68a;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px';
   const parts = [];
   if (nDiff) parts.push(`${nDiff} ${_tr('Differences')}`);
   if (nNew) parts.push(`${nNew} ${_tr('Only in Orca')}`);
@@ -443,3 +447,5 @@ async function checkOrcaDiffOnStartup() {
   alertBar.innerHTML = `<span><b>OrcaSlicer:</b> ${parts.join(' &middot; ')}</span><span style="text-decoration:underline;font-weight:600">${_tr('Compare with OrcaSlicer (Diff)...')}</span>`;
 }
 setTimeout(checkOrcaDiffOnStartup, 1400);
+
+if (typeof load === 'function') { const _origLoad = load; load = async function(){ await _origLoad.apply(this, arguments); setTimeout(checkOrcaDiffOnStartup, 200); }; }

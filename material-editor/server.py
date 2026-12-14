@@ -1,3 +1,4 @@
+import re
 import threading
 
 import json, os, sqlite3, re as _re, urllib.request as _ureq, time
@@ -508,17 +509,35 @@ import glob
 APP_DB_PATHS = glob.glob("/usr/apps/etc/gui/resource/box/*CFS-C/material_database.json")
 SQL_DBS = ["/usr/data/printer_data/database/nexusp-sql.db", "/usr/data/printer_data/database/moonraker-sql.db"]
 
+def _cfs_item_allowed(b, st_cfg):
+    if b.get("cfs_allowed") is False:
+        return False
+    chk = f"{b.get('brand','')} {b.get('name','')} {b.get('meterialType','')}".upper()
+    if (not st_cfg.get("allow_cf")) and re.search(r'-(CF|GF)\b|CARBON|GLASS', chk):
+        return False
+    if (not st_cfg.get("allow_glow")) and ("GLOW" in chk):
+        return False
+    if (not st_cfg.get("allow_soft")) and re.search(r'\b(TPU|TPE)\b', chk):
+        return False
+    return True
+
 def sync_all_targets(data):
     import sqlite3
+    st_cfg = load_settings()
+    cfs_list = [it for it in data.get("result", {}).get("list", []) if _cfs_item_allowed(it.get("base", {}), st_cfg)]
+    cfs_payload = dict(data)
+    if isinstance(cfs_payload.get("result"), dict):
+        cfs_payload["result"] = dict(cfs_payload["result"], list=cfs_list)
     for ap in APP_DB_PATHS:
         if os.path.exists(ap):
             if not os.path.exists(ap + ".bak"):
                 shutil.copy2(ap, ap + ".bak")
-            shutil.copy2(DB_PATH, ap)
+            with open(ap, "w", encoding="utf-8") as af:
+                json.dump(cfs_payload, af, ensure_ascii=False, indent=2)
     brand_opts = {}
     mat_ids = {}
     brands = []
-    for item in data.get("result", {}).get("list", []):
+    for item in cfs_list:
         b, kv = item.get("base", {}), item.get("kvParam", {})
         pid, brand, name, mtype = str(b.get("id", "")), b.get("brand", ""), b.get("name", ""), b.get("meterialType", "")
         if not pid or not brand or not name or not mtype:
@@ -858,7 +877,8 @@ def save_settings(cfg):
     data.update(cfg or {})
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    _sync_spoolman_nav(data)
+    import threading
+    threading.Thread(target=lambda: (_sync_spoolman_nav(data), sync_all_targets(load_db())), daemon=True).start()
     return data
 
 def load_db():
@@ -913,6 +933,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if urlparse(self.path).path == "/api/ext_spool":
+            self._send_json(200, {"ok": True, "ext_spool": _load_ext_spool()})
+            return
         if urlparse(self.path).path == "/cfs-gate/slots":
             try:
                 try:
@@ -1298,9 +1321,8 @@ class Handler(BaseHTTPRequestHandler):
                     raw_name = str(val(cfg, "name", "")).partition("@").__getitem__(0).strip()
                     inh = str(val(cfg, "inherits", "")).partition("@").__getitem__(0).strip()
                     probe = f"{val(cfg, 'filament_type', '')} {raw_name} {inh}".upper()
-                    if ("-CF" in probe or "-GF" in probe) and not allow_cf:
-                        skipped_cf.append(raw_name or inh or "CF/GF Filament")
-                        continue
+                    if False:
+                        pass
                     mtype = str(val(cfg, "filament_type", "")).strip()
                     if not mtype:
                         for cand in ("PLA-CF", "PETG-CF", "PA-CF", "ASA", "ABS", "PETG", "TPU", "PA", "PC", "PLA"):
@@ -1357,6 +1379,15 @@ class Handler(BaseHTTPRequestHandler):
                 _restart_nexusp_now()
                 self._send_json(200, {"ok": True, "status": "restarted"})
                 return
+            elif p == "/api/ext_spool":
+                cur = _load_ext_spool()
+                sid = int(body.get("spool_id") or 0)
+                if sid == 0 and int(cur.get("spool_id") or 0) != 0 and _is_lll_plus_detected():
+                    self._send_json(200, {"ok": True, "ext_spool": cur, "held_by_lll": True})
+                else:
+                    st = {"spool_id": sid, "prev_spool_id": int(cur.get("spool_id") or 0) if sid == 0 else 0, "brand": str(body.get("brand") or ""), "type": str(body.get("type") or ""), "color": str(body.get("color") or ""), "rem_g": float(body.get("rem_g") or 0), "updated_at": time.time() if sid > 0 else 0}
+                    _save_ext_spool(st)
+                    self._send_json(200, {"ok": True, "ext_spool": st})
             elif p == "/api/settings":
                 s = save_settings(body.get("settings", body)); ensure_moonraker_spoolman(s); self._send_json(200, {"ok": True, "settings": s})
             elif p == "/api/spoolman_slots":
@@ -1477,6 +1508,44 @@ def _fetch_enriched_spools(cfg):
         out.append(sp)
     return out
 
+EXT_SPOOL_FILE = "/usr/data/printer_data/database/ext_spool_state.json"
+def _load_ext_spool():
+    try:
+        if os.path.exists(EXT_SPOOL_FILE):
+            with open(EXT_SPOOL_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {"spool_id": 0, "brand": "", "type": "", "color": "", "rem_g": 0}
+
+def _is_lll_plus_detected():
+    for port in (7126, 7125):
+        try:
+            qr = _ureq.urlopen(f"http://127.0.0.1:{port}/printer/objects/query?filament_switch_sensor%20lll_plus_sensor", timeout=1.5)
+            qd = json.loads(qr.read().decode("utf-8", "ignore"))
+            st = (((qd.get("result") or {}).get("status") or {}).get("filament_switch_sensor lll_plus_sensor") or {})
+            if "filament_detected" in st:
+                return bool(st.get("filament_detected"))
+        except Exception:
+            pass
+    return False
+
+def _save_ext_spool(st):
+    with open(EXT_SPOOL_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    sid = int(st.get("spool_id") or 0)
+    try:
+        cfg = load_settings()
+        u = _sm_url(cfg)
+        if sid > 0:
+            _sm_req(u, f"/spool/{sid}", "PATCH", {"location": "Externer Halter"})
+        else:
+            prev = int(st.get("prev_spool_id") or 0)
+            if prev > 0:
+                _sm_req(u, f"/spool/{prev}", "PATCH", {"location": "Regal"})
+    except Exception:
+        pass
+
 def get_spoolman_slots_state():
     cfg = load_settings()
     smap = cfg.get("spoolman_slot_map") or {}
@@ -1581,21 +1650,53 @@ def _sync_spool_locations(cfg, st_now, raw_spools, last_loc):
     except Exception:
         pass
 
+EXT_SPOOL_TIMEOUT = 25.0
+def _check_ext_spool_expiry(lll_det, lll_off_since):
+    st = _load_ext_spool()
+    sid = int(st.get("spool_id") or 0)
+    if sid <= 0:
+        return
+    if lll_det:
+        if float(st.get("updated_at") or 0) != 0:
+            st["updated_at"] = time.time()
+            with open(EXT_SPOOL_FILE, "w", encoding="utf-8") as f:
+                json.dump(st, f)
+        return
+    ref_t = max(float(st.get("updated_at") or 0), float(lll_off_since or 0))
+    if ref_t <= 0:
+        st["updated_at"] = time.time()
+        with open(EXT_SPOOL_FILE, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+        return
+    if (time.time() - ref_t) >= EXT_SPOOL_TIMEOUT:
+        _save_ext_spool({"spool_id": 0, "prev_spool_id": sid, "brand": "", "type": "", "color": "", "rem_g": 0, "updated_at": 0})
+
 def _start_spoolman_slot_watcher():
     def _w():
-        ls, lm, lo, last_loc = None, None, False, {}
+        ls, lm, lo, last_loc, lll_was_on, lll_off_since = None, None, False, {}, False, 0.0
         while True:
             try:
                 if _get_auto_restart_queued() and not _is_printer_busy():
                     _restart_nexusp_now()
+                lll_now = _is_lll_plus_detected()
+                if lll_now:
+                    lll_was_on = True
+                    lll_off_since = 0.0
+                elif lll_was_on:
+                    lll_was_on = False
+                    lll_off_since = time.time()
+                _check_ext_spool_expiry(lll_now, lll_off_since)
                 cfg = load_settings()
                 smap = cfg.get("spoolman_slot_map") or {}
                 if cfg.get("spoolman_host"):
                     on = bool(spoolman_online_status(cfg).get("online"))
                     if on and not lo: _flush_q(cfg)
                     lo = on
-                    sl = _active_slot()
-                    tid = int(smap[sl]) if sl and str(smap.get(sl,"")).isdigit() else None
+                    lll_det = _is_lll_plus_detected()
+                    ext_st = _load_ext_spool()
+                    ext_sid = int(ext_st.get("spool_id") or 0)
+                    sl = None if lll_det else _active_slot()
+                    tid = ext_sid if (lll_det and ext_sid > 0) else (int(smap[sl]) if sl and str(smap.get(sl,"")).isdigit() else None)
                     if on:
                         st_now = get_spoolman_slots_state()
                         if sl and not tid:
@@ -1606,10 +1707,11 @@ def _start_spoolman_slot_watcher():
                             _sync_spool_locations(cfg, st_now, _fetch_enriched_spools(cfg), last_loc)
                         except Exception:
                             pass
-                    if tid and tid != ls:
-                        r = _ureq.Request("http://localhost:7126/server/spoolman/spool_id", data=json.dumps({"spool_id": tid}).encode(), method="POST")
+                    if tid != ls:
+                        r = _ureq.Request("http://localhost:7126/server/spoolman/spool_id", data=json.dumps({"spool_id": tid if tid else None}).encode(), method="POST")
                         r.add_header("Content-Type", "application/json")
                         _ureq.urlopen(r, timeout=3).read()
+                        ls = tid
                         ls = tid
                     ps = json.loads(_ureq.urlopen("http://localhost:7126/printer/objects/query?print_stats", timeout=2).read()).get("result",{}).get("status",{}).get("print_stats",{})
                     cm = float(ps.get("filament_used") or 0)

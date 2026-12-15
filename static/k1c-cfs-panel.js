@@ -57,7 +57,8 @@
   let ws = null;
   let reconnectTimer = null;
   let latestSlots = [];
-  let hasCfsBox = false;
+  let cachedDbCfsSlots = null;
+  let hasCfsBox = (function(){ try { return window.localStorage.getItem("k1c_cfs_has_box") !== "0"; } catch(e) { return true; } })();
   let lllSensorInstalled = false;
   let lllFilamentDetected = false;
   let extFilamentDetected = false;
@@ -230,7 +231,7 @@
       data.items.forEach(function (it) {
         var t = String(it.type || "").trim().toUpperCase();
         if (!t) return;
-        if (!DB_ALLOW_CF && (t.indexOf("-CF") !== -1 || t.indexOf("-GF") !== -1)) return;
+        // keep CF/GF in DB_PRESETS_BY_TYPE for external spool holder
         if (!grouped[t]) grouped[t] = [];
         var noz = parseInt(it.nozzle_temp, 10) || 215;
         grouped[t].push({
@@ -712,14 +713,6 @@
           },
         },
       };
-      if (slot.is_holder) {
-        try {
-          window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
-            type: normalizedType, vendor: String(draft.vendor || "").trim(),
-            name: String(draft.name || "").trim(), color: String(draft.color || "").trim()
-          }));
-        } catch (e) {}
-      }
       if (!sendJson(payload)) {
         if (slot.is_holder) { closeModal(); return; }
         throw new Error("WebSocket not connected");
@@ -767,6 +760,27 @@
           },
         },
       };
+      if (slot.is_holder) {
+        const cleanHex = String(draft.color || "").trim().replace(/^#/, "");
+        const holderPayload = {
+          spool_id: -1, brand: String(draft.vendor || "").trim(),
+          type: normalizedType, name: String(draft.name || "").trim(),
+          color: cleanHex, rem_g: 0
+        };
+        try {
+          window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
+            spool_id: -1, vendor: holderPayload.brand, type: holderPayload.type,
+            name: holderPayload.name, color: holderPayload.color, rem_g: 0
+          }));
+        } catch (e) {}
+        await fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(holderPayload)
+        });
+        closeModal();
+        if (typeof render === "function") render(latestConnected ? latestSlots.filter(function (x) { return !x.is_holder; }) : [], latestConnected);
+        return;
+      }
       if (!sendJson(payload)) throw new Error("WebSocket not connected");
       closeModal();
       window.setTimeout(requestBoxsInfo, 350);
@@ -956,13 +970,13 @@
   let latestBoxInfoList = [];
   window.__k1cSmSlots = window.__k1cSmSlots || [];
   function computeSlotRemaining(slot) {
-    if (!slot || !slot.present || slot.is_holder) return null;
+    if (!slot || !(slot.present || slot._pausedHasMat) || slot.is_holder) return null;
     var idx = (slot.material_index != null && slot.material_index !== "" && !isNaN(Number(slot.material_index)) && Number(slot.material_index) >= 0) ? Number(slot.material_index) : -1;
     if (idx < 0 || idx >= latestBoxInfoList.length) {
       var sm = String(slot.slot || slot.id || "").match(/([A-D])$/i);
       if (sm) idx = "ABCD".indexOf(sm[1].toUpperCase());
     }
-    var bi = (Array.isArray(latestBoxInfoList) && idx >= 0 && idx < latestBoxInfoList.length) ? latestBoxInfoList[idx] : null;
+    var bi = (Array.isArray(latestBoxInfoList) && idx >= 0 && idx < latestBoxInfoList.length) ? latestBoxInfoList[idx] : (slot.raw || null);
     if (bi && (Number(bi.editable) === 0 || String(bi.vender || "").trim()) && Number(bi.total_len || 0) > 0) {
       var raw = slot.raw || {};
       var totalLen = Number(bi.total_len || raw.total_len || raw.totalMaterialLength || 0);
@@ -1045,7 +1059,19 @@
     body.appendChild(colorWrap);
 
     const select = document.createElement("select");
-    MATERIAL_TYPES.filter(function (m) { return DB_ALLOW_CF || (m.indexOf("-CF") === -1 && m.indexOf("-GF") === -1); }).forEach(function (material) {
+    const mergedTypes = MATERIAL_TYPES.slice();
+    if (DB_PRESETS_BY_TYPE) {
+      Object.keys(DB_PRESETS_BY_TYPE).forEach(function (k) {
+        if (k && mergedTypes.indexOf(k) === -1) mergedTypes.push(k);
+      });
+    }
+    mergedTypes.filter(function (m) {
+      if (slot.is_holder) return true;
+      var u = String(m || "").toUpperCase();
+      if (!DB_ALLOW_CF && (u.indexOf("-CF") !== -1 || u.indexOf("-GF") !== -1)) return false;
+      if (u.indexOf("GLOW") !== -1 || u.indexOf("85A") !== -1) return false;
+      return true;
+    }).forEach(function (material) {
       const option = document.createElement("option");
       option.value = material;
       option.textContent = material;
@@ -1305,7 +1331,7 @@
     ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;";
     var box = document.createElement("div");
     box.style.cssText = "background:#1e1e24;color:#f3f4f6;border:1px solid rgba(255,255,255,.15);border-radius:12px;max-width:1180px;width:100%;max-height:92vh;overflow-y:auto;padding:16px;";
-    var base = window.location.protocol + "//" + window.location.hostname + ":7125/server/files/config/Helper-Script/graphs/";
+    var base = window.location.protocol + "//" + window.location.hostname + ":7126/server/files/config/Helper-Script/graphs/";
     function loadSvg(url, slotId, emptyMsg) {
       fetch(url).then(function (r) { if (!r.ok) throw new Error(); return r.text(); }).then(function (txt) {
         var el = box.querySelector("#" + slotId); if (!el) return;
@@ -1364,7 +1390,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     sgBtn.title = trSg("sg_title", "Input Shaper Resonance Graphs (X / Y)");
     sgBtn.style.display = "none";
     sgBtn.onclick = function () { openShaperGraphsModal(); };
-    fetch(window.location.protocol + "//" + window.location.hostname + ":7125/server/files/config/Helper-Script/restore_input_shapers.cfg").then(function (r) { if (r.ok) sgBtn.style.display = ""; }).catch(function () {});
+    fetch(window.location.protocol + "//" + window.location.hostname + ":7126/server/files/config/Helper-Script/restore_input_shapers.cfg").then(function (r) { if (r.ok) sgBtn.style.display = ""; }).catch(function () {});
 
     const mapBtn = document.createElement("button");
     mapBtn.type = "button";
@@ -1639,12 +1665,51 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
 
     let incoming = Array.isArray(slots) ? slots.slice() : [];
     if (!incoming.some(function (x) { return x && x.is_holder; })) {
-      const prevHolder = latestSlots.find(function (x) { return x && x.is_holder; });
-      incoming = [prevHolder || buildStandaloneHolderSlot()].concat(incoming);
-    }
-    if (!connected) {
+      incoming = [buildStandaloneHolderSlot()].concat(incoming);
+    } else {
+      var hBuilt = buildStandaloneHolderSlot();
       incoming = incoming.map(function (x) {
-        return x.is_holder ? x : Object.assign({}, x, { present: false, selected: false, type: "Empty" });
+        return (x && x.is_holder) ? Object.assign({}, x, hBuilt, { slot: x.slot || "EXT", display_label: x.display_label || "Spool Holder" }) : x;
+      });
+    }
+    if (connected) {
+      var realCfs = incoming.filter(function (x) { return x && !x.is_holder; });
+      if (realCfs.length) {
+        try { window.localStorage.setItem("k1c_cfs_slots_cache", JSON.stringify(realCfs)); } catch (e) {}
+      }
+    } else {
+      var cachedCfs = null;
+      try { cachedCfs = JSON.parse(window.localStorage.getItem("k1c_cfs_slots_cache") || "null"); } catch (e) {}
+      if (Array.isArray(cachedCfs) && cachedCfs.length) {
+        incoming = incoming.filter(function (x) { return x && x.is_holder; }).concat(cachedCfs);
+      } else if (!incoming.some(function (x) { return x && !x.is_holder; })) {
+        if (false) {
+          ["1A", "1B", "1C", "1D"].forEach(function (lbl, idx) {
+            incoming.push({
+              slot: lbl, display_label: lbl, is_holder: false, box_id: 1,
+              material_index: idx, state: 0, status: "Empty", present: false,
+              selected: false, rfid: "", spool_id: 0, remaining_weight: 0,
+              type: "Empty", name: "", vendor: "", manufacturer: "",
+              material_db_id: "", color: "#64748b", temp_min: 0, temp_max: 0,
+              used_material_length: 0, raw: {}
+            });
+          });
+        }
+      }
+      incoming = incoming.map(function (x) {
+        if (x.is_holder) return x;
+        var hasCachedMat = x.type && x.type !== "Empty" && x.type !== "NONE";
+        return Object.assign({}, x, { present: false, selected: false, _pausedHasMat: hasCachedMat });
+      });
+    }
+    if (nexuspPaused || !connected) {
+      if (Array.isArray(cachedDbCfsSlots) && cachedDbCfsSlots.length) {
+        incoming = incoming.filter(function (x) { return x && x.is_holder; }).concat(cachedDbCfsSlots);
+      }
+      incoming = incoming.map(function (x) {
+        if (x.is_holder) return x;
+        var hasCachedMat = !!(x.type && x.type !== "Empty" && x.type !== "NONE");
+        return Object.assign({}, x, { present: false, selected: false, _pausedHasMat: hasCachedMat });
       });
     }
     latestSlots = incoming;
@@ -1720,7 +1785,9 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
 
     latestSlots.forEach(function (slot) {
       const item = document.createElement("div");
-      item.className = "k1c-cfs-item" + (selectedSlot === slot.slot ? " active" : "") + (!slot.present ? " empty" : "");
+      const isPausedCfs = !!(!slot.is_holder && slot._pausedHasMat);
+      item.className = "k1c-cfs-item" + ((selectedSlot === slot.slot && !isPausedCfs) ? " active" : "") + ((!slot.present && !isPausedCfs) ? " empty" : "");
+      if (isPausedCfs) { item.style.opacity = "0.48"; item.style.filter = "saturate(0.75)"; }
       item.style.setProperty("--spool-color", normalizeColor(slot.color));
       if (slot.present) {
         item.onclick = function () {
@@ -1743,9 +1810,27 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       channel.textContent = slot.display_label || ("Channel " + slot.slot);
       const type = document.createElement("span");
       type.className = "k1c-cfs-type";
-      type.textContent = slot.is_holder ? (slot.type && slot.type !== "Empty" ? String(slot.type) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty")) : (slot.present ? String(slot.type || (window.__k1cI18n ? __k1cI18n.t("unknown") : "Unknown")) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty"));
+      type.textContent = slot.is_holder ? (slot.type && slot.type !== "Empty" ? String(slot.type) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty")) : ((slot.present || slot._pausedHasMat) ? String(slot.type || (window.__k1cI18n ? __k1cI18n.t("unknown") : "Unknown")) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty"));
       info.appendChild(channel);
       info.appendChild(type);
+      const hasAnyMat = slot.is_holder ? (slot.type && slot.type !== "Empty") : !!(slot.present || slot._pausedHasMat);
+      if (hasAnyMat) {
+        const vStr = String(slot.vendor || slot.manufacturer || "").trim();
+        const nStr = String(slot.name || "").trim();
+        let subTxt = "";
+        if (vStr && nStr) {
+          subTxt = nStr.toLowerCase().indexOf(vStr.toLowerCase()) === 0 ? nStr : (vStr + " · " + nStr);
+        } else {
+          subTxt = nStr || vStr;
+        }
+        if (subTxt) {
+          const subEl = document.createElement("span");
+          subEl.textContent = subTxt;
+          subEl.title = subTxt;
+          subEl.style.cssText = "display:block;font-size:11px;line-height:1.2;color:#b8c0cc;opacity:0.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;margin-top:1px;";
+          info.appendChild(subEl);
+        }
+      }
       var rem = computeSlotRemaining(slot);
       if (rem) {
         if (typeof item !== "undefined" && item && item.dataset) {
@@ -1884,8 +1969,37 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     } catch (e) {}
   }
 
+  function pollExtAndCachedCfs() {
+    try {
+      fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool")
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(d){
+          if (!d) return;
+          var es = d.ext_spool;
+          var nextStr = (es && Number(es.spool_id) !== 0 && es.type)
+            ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: es.type || "", name: es.name || "", color: es.color || "", rem_g: Number(es.rem_g || 0) })
+            : "";
+          var slotsUpdated = false;
+          if (Array.isArray(d.cfs_slots) && d.cfs_slots.length) {
+            var nextCfsStr = JSON.stringify(d.cfs_slots);
+            var prevCfsStr = cachedDbCfsSlots ? JSON.stringify(cachedDbCfsSlots) : "";
+            cachedDbCfsSlots = d.cfs_slots;
+            if (nextCfsStr !== prevCfsStr) slotsUpdated = true;
+          }
+          var curStr = window.localStorage.getItem("k1c_cfs_holder_cache") || "";
+          if (nextStr !== curStr || slotsUpdated) {
+            if (nextStr) window.localStorage.setItem("k1c_cfs_holder_cache", nextStr);
+            else window.localStorage.removeItem("k1c_cfs_holder_cache");
+            if (typeof render === "function") render(latestSlots.filter(function(x){ return !x.is_holder; }), latestConnected);
+          }
+        }).catch(function(){});
+    } catch(e) {}
+  }
+  pollExtAndCachedCfs();
+
   function poll() {
     pollHolderSensors();
+    pollExtAndCachedCfs();
     if (latestConnected) requestBoxsInfo();
     else connectWs();
   }

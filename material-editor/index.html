@@ -31,7 +31,7 @@
   .t-stock{background:rgba(148,163,184,.15);color:#94a3b8}
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:center;justify-content:center;padding:16px}
   .modal.open{display:flex}
-  .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;width:100%;max-width:520px}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;width:100%;max-width:520px;max-height:90vh;overflow-y:auto}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
   .grid label{display:flex;flex-direction:column;gap:5px;font-size:.82rem;color:var(--mut)}
   .full{grid-column:1/-1}
@@ -178,7 +178,7 @@
     <span style="font-size:12px;color:#aaa">Database Maintenance</span>
     <button id="btnBak" class="warn" style="display:none" onclick="closeSettings();restoreBak()">Restore Factory Original (.bak)</button>
   </div>
-  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;position:sticky;bottom:-20px;background:var(--card);padding:12px 0 6px;border-top:1px solid var(--line);z-index:2">
     <button onclick="closeSettings()">Cancel</button>
     <button class="pri" onclick="saveSettings()">Save Settings</button>
   </div>
@@ -316,7 +316,7 @@ async function saveSettings(){
 }
 function applySettingsUI(){
   const sel=document.getElementById('f_type');
-  Array.from(sel.options).forEach(o=>{const v=o.value.toUpperCase();if(v.includes('-CF')||v.includes('-GF'))o.hidden=!SETTINGS.allow_cf;else if(v==='PLA GLOW')o.hidden=!SETTINGS.allow_glow;else if(v==='TPU 85A'||v==='TPE')o.hidden=!SETTINGS.allow_soft;});
+  Array.from(sel.options).forEach(o=>{o.hidden=false;const bv=o.getAttribute('data-base')||o.value.replace(/\s*\([^)]*\)\s*$/g,'');o.setAttribute('data-base',bv);o.value=bv;const v=bv.toUpperCase();const ext=((v.includes('-CF')||v.includes('-GF'))&&!SETTINGS.allow_cf)||(v==='PLA GLOW'&&!SETTINGS.allow_glow)||((v==='TPU 85A'||v==='TPE')&&!SETTINGS.allow_soft);const l=(document.documentElement.lang||localStorage.getItem('cfs_editor_lang')||'de').slice(0,2).toLowerCase();const m=(window.__CFS_I18N_MAP&&window.__CFS_I18N_MAP[l])||{};const lbl=m['External only']||(l==='de'?'Nur extern':'External only');o.text=bv+(ext?' ('+lbl+')':'');});
   const hasHost=!!(SETTINGS.spoolman_host&&SETTINGS.spoolman_host.trim());
   const btn=$('btnSmMode'),dot=$('smDot'),txt=$('smModeTxt');
   if(!btn)return;
@@ -486,7 +486,7 @@ async function importPack7(){const r=await (await fetch('api/import_pack7',{meth
 async function restoreBak(){if(!confirm('Restore original material_database.json (.bak)?'))return;await fetch('api/restore_backup',{method:'POST'});msg('Original database restored');load();}
 load();
 </script>
-<script src="i18n.js?v=11"></script>
+<script src="i18n.js?v=15"></script>
 <div id="smSlotsModal" class="modal"><div class="box" style="max-width:720px">
 <h3>CFS Slots ↔ Spoolman Spools</h3>
 <p style="font-size:12px;color:#9ca3af;margin-top:-6px">Assign Spoolman spools to slots 1A–1D for automatic weight deduction (with offline queue).</p>

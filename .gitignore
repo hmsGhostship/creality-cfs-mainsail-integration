@@ -13,3 +13,4 @@ app/ios/
 
 debug-capture.json
 debug-pulse*.json
+libhv.*.log

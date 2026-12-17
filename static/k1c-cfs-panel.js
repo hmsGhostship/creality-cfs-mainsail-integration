@@ -57,8 +57,7 @@
   let ws = null;
   let reconnectTimer = null;
   let latestSlots = [];
-  let cachedDbCfsSlots = null;
-  let hasCfsBox = (function(){ try { return window.localStorage.getItem("k1c_cfs_has_box") !== "0"; } catch(e) { return true; } })();
+  let hasCfsBox = false;
   let lllSensorInstalled = false;
   let lllFilamentDetected = false;
   let extFilamentDetected = false;
@@ -231,7 +230,7 @@
       data.items.forEach(function (it) {
         var t = String(it.type || "").trim().toUpperCase();
         if (!t) return;
-        // keep CF/GF in DB_PRESETS_BY_TYPE for external spool holder
+        if (!DB_ALLOW_CF && (t.indexOf("-CF") !== -1 || t.indexOf("-GF") !== -1)) return;
         if (!grouped[t]) grouped[t] = [];
         var noz = parseInt(it.nozzle_temp, 10) || 215;
         grouped[t].push({
@@ -412,12 +411,12 @@
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(holderMat.color || (cachedHolder && cachedHolder.color)) : "";
     const hTemps = coerceTemperatureFields(holderMat);
-    const hPresent = lllSensorInstalled ? lllFilamentDetected : true;
+    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat); const hPresent = (lllSensorInstalled ? lllFilamentDetected : true) || hStaged;
     const anyCfsSelected = SLOT_LETTERS.some(function (l) {
       const d = defaults[String(boxId) + l] || defaults["1" + l];
       return d && d.selected;
     });
-    const hLoaded = hPresent && extFilamentDetected && !anyCfsSelected;
+    const hLoaded = (lllSensorInstalled ? lllFilamentDetected : extFilamentDetected) && !anyCfsSelected;
     const holderSlot = {
       slot: "EXT",
       display_label: "Spool Holder",
@@ -485,6 +484,44 @@
     return sendJson({ method: "get", params: { boxsInfo: 1 } });
   }
 
+  // Spool Holder material saved in the panel, until the printer reports it.
+  // With the FLY-LLL Plus in external spool mode nexusp is stopped and the
+  // update may not be applied: it is sent again until boxsInfo matches.
+  const HOLDER_SYNC_KEY = "k1c_cfs_holder_sync";
+  let holderSyncLastTry = 0;
+
+  function sendHolderMaterial(modifyMaterial, savedAt) {
+    try {
+      window.localStorage.setItem(HOLDER_SYNC_KEY, JSON.stringify({ savedAt: savedAt || Date.now(), material: modifyMaterial }));
+    } catch (e) {}
+    holderSyncLastTry = Date.now();
+    return sendJson({ method: "set", params: { modifyMaterial: modifyMaterial } });
+  }
+
+  function syncHolderIfPending(info) {
+    let entry = null;
+    try { entry = JSON.parse(window.localStorage.getItem(HOLDER_SYNC_KEY) || "null"); } catch (e) {}
+    const pending = entry && entry.material;
+    if (!pending) return;
+    if (Date.now() - Number(entry.savedAt || 0) > 24 * 3600 * 1000) {   // give up after a day
+      try { window.localStorage.removeItem(HOLDER_SYNC_KEY); } catch (e) {}
+      return;
+    }
+    const boxes = info && Array.isArray(info.materialBoxs) ? info.materialBoxs : [];
+    const hBox = boxes.find(function (b) { return b && b.type === 1; });
+    const hMat = hBox && Array.isArray(hBox.materials) ? hBox.materials[0] : null;
+    if (!hMat) return;
+    const colorKey = function (c) { return String(c || "").replace(/^#0?/, "").toLowerCase().slice(-6); };
+    const same = String(hMat.type || "").trim().toUpperCase() === String(pending.type || "").trim().toUpperCase()
+      && colorKey(hMat.color) === colorKey(pending.color);
+    if (same) {
+      try { window.localStorage.removeItem(HOLDER_SYNC_KEY); } catch (e) {}
+      return;
+    }
+    if (Date.now() - holderSyncLastTry < 15000) return;
+    if (sendHolderMaterial(pending, entry.savedAt)) window.setTimeout(requestBoxsInfo, 500);
+  }
+
   function connectWs() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     try {
@@ -533,6 +570,7 @@
           latestSlots = extracted.slots;
           latestConnected = true;
           render(latestSlots, latestConnected);
+          syncHolderIfPending(parsed.boxsInfo);
         }
       }
     };
@@ -676,7 +714,7 @@
             "G1 E-85 F600",
             "G92 E0",
             "M104 S0",
-            "RESPOND MSG=\"Spool Holder: Retracted from extruder! Press Retract once on FLY-LLL Plus to unload Bowden.\""
+            "RESPOND MSG=\"Spool Holder: Retracted from extruder!\""
           ].join("\n");
           await runKlipperCommand(gcode);
         }
@@ -713,6 +751,14 @@
           },
         },
       };
+      if (slot.is_holder) {
+        try {
+          window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
+            type: normalizedType, vendor: String(draft.vendor || "").trim(),
+            name: String(draft.name || "").trim(), color: String(draft.color || "").trim()
+          }));
+        } catch (e) {}
+      }
       if (!sendJson(payload)) {
         if (slot.is_holder) { closeModal(); return; }
         throw new Error("WebSocket not connected");
@@ -734,6 +780,44 @@
     saveButton.textContent = window.__k1cI18n ? __k1cI18n.t("saving") : "Saving";
     try {
       const normalizedType = String(draft.type || "").trim().toUpperCase();
+      // Spool Holder: always saved locally (the panel shows this copy, and nexusp
+      // is stopped in FLY-LLL Plus external spool mode); also sent to nexusp
+      // when it is running, so the printer screen shows the same material.
+      if (slot.is_holder) {
+        try {
+          window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
+            manual: true, spool_id: 0,
+            type: normalizedType,
+            vendor: String(draft.vendor || "").trim(),
+            name: String(draft.name || "").trim(),
+            color: String(draft.color || "").trim()
+          }));
+        } catch (e) {}
+        try {
+          const hVendor = String(draft.vendor || "").trim().toLowerCase();
+          const hPreset = listPresetsForType(normalizedType).find(function (p) {
+            return String(p.name || "").trim().toLowerCase() === String(draft.name || "").trim().toLowerCase() &&
+                   (!hVendor || String(p.vendor || "").trim().toLowerCase() === hVendor);
+          }) || findPresetByTypeAndName(normalizedType, draft.name) || MATERIAL_PRESETS[normalizedType] || null;
+          // Kept until the printer reports it (see syncHolderIfPending).
+          const hSent = sendHolderMaterial({
+            boxId: typeof slot.box_id === "number" ? slot.box_id : 0,
+            id: 0,
+            rfid: hPreset && hPreset.rfid ? hPreset.rfid : String((slot.raw && slot.raw.rfid) || ""),
+            type: normalizedType,
+            vendor: String(draft.vendor || "").trim(),
+            name: String(draft.name || "").trim(),
+            color: printerColorValue(String(draft.color || "").trim()),
+            minTemp: normalizeTemperatureValue(hPreset ? hPreset.temp_min : draft.temp_min),
+            maxTemp: normalizeTemperatureValue(hPreset ? hPreset.temp_max : draft.temp_max),
+            pressure: hPreset && hPreset.pressure ? hPreset.pressure : String((slot.raw && slot.raw.pressure) || ""),
+          });
+          if (hSent) window.setTimeout(requestBoxsInfo, 350);
+        } catch (e) {}
+        closeModal();
+        render(latestSlots.filter(function (x) { return !x.is_holder; }), latestConnected);
+        return;
+      }
             const normalizedVendor = String(draft.vendor || "").trim().toLowerCase();
       const preset = listPresetsForType(normalizedType).find(function (p) {
         return String(p.name || "").trim().toLowerCase() === String(draft.name || "").trim().toLowerCase() &&
@@ -760,27 +844,6 @@
           },
         },
       };
-      if (slot.is_holder) {
-        const cleanHex = String(draft.color || "").trim().replace(/^#/, "");
-        const holderPayload = {
-          spool_id: -1, brand: String(draft.vendor || "").trim(),
-          type: normalizedType, name: String(draft.name || "").trim(),
-          color: cleanHex, rem_g: 0
-        };
-        try {
-          window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
-            spool_id: -1, vendor: holderPayload.brand, type: holderPayload.type,
-            name: holderPayload.name, color: holderPayload.color, rem_g: 0
-          }));
-        } catch (e) {}
-        await fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(holderPayload)
-        });
-        closeModal();
-        if (typeof render === "function") render(latestConnected ? latestSlots.filter(function (x) { return !x.is_holder; }) : [], latestConnected);
-        return;
-      }
       if (!sendJson(payload)) throw new Error("WebSocket not connected");
       closeModal();
       window.setTimeout(requestBoxsInfo, 350);
@@ -900,8 +963,16 @@
       purgeMaterials.forEach(function (entry) { if (purgeInputs[entry.type]) purgeInputs[entry.type].value = String(entry.def); });
     };
     actions.appendChild(resetBtn);
+    if (rfidReadOnly) {
+      colorInput.disabled = true;
+      colorOverlay.style.display = "none";
+      select.disabled = true;
+      vendorSelect.disabled = true;
+      nameSelect.disabled = true;
+      save.style.display = "none";
+    }
     actions.appendChild(cancel);
-    actions.appendChild(save);
+    if (!rfidReadOnly) actions.appendChild(save);
     card.appendChild(actions);
 
     modal.appendChild(card);
@@ -969,15 +1040,25 @@
 
   let latestBoxInfoList = [];
   window.__k1cSmSlots = window.__k1cSmSlots || [];
-  function computeSlotRemaining(slot) {
-    if (!slot || !(slot.present || slot._pausedHasMat) || slot.is_holder) return null;
+  // color_box/box_info entry (Moonraker database) for a CFS slot, or null.
+  function boxInfoForSlot(slot) {
     var idx = (slot.material_index != null && slot.material_index !== "" && !isNaN(Number(slot.material_index)) && Number(slot.material_index) >= 0) ? Number(slot.material_index) : -1;
     if (idx < 0 || idx >= latestBoxInfoList.length) {
       var sm = String(slot.slot || slot.id || "").match(/([A-D])$/i);
       if (sm) idx = "ABCD".indexOf(sm[1].toUpperCase());
     }
-    var bi = (Array.isArray(latestBoxInfoList) && idx >= 0 && idx < latestBoxInfoList.length) ? latestBoxInfoList[idx] : (slot.raw || null);
-    if (bi && (Number(bi.editable) === 0 || String(bi.vender || "").trim()) && Number(bi.total_len || 0) > 0) {
+    return (Array.isArray(latestBoxInfoList) && idx >= 0 && idx < latestBoxInfoList.length) ? latestBoxInfoList[idx] : null;
+  }
+
+  // A real RFID spool: not editable or RFID vendor set, and a length read from the tag.
+  function boxInfoHasRfid(bi) {
+    return !!bi && (Number(bi.editable) === 0 || !!String(bi.vender || "").trim()) && Number(bi.total_len || 0) > 0;
+  }
+
+  function computeSlotRemaining(slot) {
+    if (!slot || !slot.present) return null;
+    var bi = boxInfoForSlot(slot);
+    if (boxInfoHasRfid(bi)) {
       var raw = slot.raw || {};
       var totalLen = Number(bi.total_len || raw.total_len || raw.totalMaterialLength || 0);
       var usedLen = Number(slot.used_material_length || raw.usedMaterialLength || 0);
@@ -1005,12 +1086,84 @@
       var smPct = Math.max(0, Math.min(100, Math.round((remG / initG) * 100)));
       return { pct: smPct, grams: remG, meters: null, totalMeters: null, hasRfid: false, source: "SM" };
     }
+    if (slot && slot.is_holder && Number(slot.remaining_weight) > 0) {
+      var hRemG = Math.max(0, Math.round(Number(slot.remaining_weight)));
+      var hPct = Math.max(0, Math.min(100, Math.round((hRemG / 1000) * 100)));
+      var hSrc = (Number(slot.spool_id) > 0) ? ("SM #" + Number(slot.spool_id)) : "RFID";
+      return { pct: hPct, grams: hRemG, meters: null, totalMeters: null, hasRfid: true, source: hSrc };
+    }
     return null;
   }
 
 
+  function isHexTagStr(s) {
+    return /^[0-9A-Fa-f]{16,}$/.test(String(s || "").trim());
+  }
+
+  function ensureK1cDbLoaded() {
+    if (window.__k1cDbLoading || Array.isArray(window.__k1cCachedDbList)) return;
+    window.__k1cDbLoading = true;
+    var edUrl = window.location.protocol + "//" + window.location.hostname + ":8088/api/materials";
+    fetch(edUrl, { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var lst = (d && Array.isArray(d.items)) ? d.items : [];
+        if (lst.length) {
+          window.__k1cCachedDbList = lst;
+          if (typeof render === "function" && Array.isArray(latestSlots)) render(latestSlots, latestConnected);
+        }
+      }).catch(function () { window.__k1cDbLoading = false; });
+  }
+
+  function resolveSlotBrandAndName(slot) {
+    if (!slot || !slot.present) return "";
+    ensureK1cDbLoaded();
+    var raw = slot.raw || {};
+    var bi = boxInfoForSlot(slot) || {};
+    var candIds = [slot.material_id, bi.material_type, raw.material_id, raw.materialType, slot.rfid, bi.name, slot.name];
+    var matId = "";
+    for (var i = 0; i < candIds.length; i++) {
+      var v = String(candIds[i] || "").trim();
+      if (/^[0-9]{5}$/.test(v)) { matId = v; break; }
+      if (v.length >= 17 && isHexTagStr(v)) { matId = v.substring(12, 17); break; }
+    }
+    var brand = String(slot.brand || bi.vender || bi.vendor || raw.brand || raw.vender || raw.vendor || "").trim();
+    var name  = String(slot.material_name || slot.name || bi.name || bi.filament_name || raw.material_name || raw.name || "").trim();
+    if (isHexTagStr(brand) || /^[0-9]{5}$/.test(brand)) brand = "";
+    if (isHexTagStr(name)  || /^[0-9]{5}$/.test(name))  name = "";
+
+    if ((!brand || !name) && /^[0-9]{5}$/.test(matId) && Array.isArray(window.__k1cCachedDbList)) {
+      var found = window.__k1cCachedDbList.find(function (it) {
+        if (!it) return false;
+        var idVal = (it.base && it.base.id != null) ? it.base.id : it.id;
+        return String(idVal || "").trim() === matId;
+      });
+      if (found) {
+        var bObj = found.base || found;
+        if (!brand) brand = String(bObj.brand || "").trim();
+        if (!name)  name  = String(bObj.name || "").trim();
+      }
+    }
+    if (brand && name) {
+      return name.toLowerCase().indexOf(brand.toLowerCase()) === 0 ? name : (brand + " · " + name);
+    }
+    return brand || name || "";
+  }
+
+  function isSlotRfid(slot) {
+    if (!slot || !slot.present) return false;
+    if (slot.is_holder) {
+      var r = String(slot.rfid == null ? "" : slot.rfid).trim().toLowerCase();
+      return r !== "" && r !== "0" && r !== "false" && r !== "none" && r !== "null";
+    }
+    // For CFS slots, slot.rfid holds the material code (e.g. "01001"), set on any
+    // manually assigned spool: it does not mean an RFID tag was read.
+    return boxInfoHasRfid(boxInfoForSlot(slot));
+  }
+
   function openEditModal(slot) {
     closeModal();
+    const rfidReadOnly = isSlotRfid(slot);
 
     const modal = document.createElement("div");
     modal.id = MODAL_ID;
@@ -1025,7 +1178,7 @@
     head.className = "k1c-cfs-modal-head";
     const title = document.createElement("div");
     title.className = "k1c-cfs-modal-title";
-    title.textContent = slot.slot + " " + (window.__k1cI18n ? __k1cI18n.t("edit_material") : "Edit Material");
+    title.textContent = rfidReadOnly ? (slot.slot + " · RFID (Nur Ansicht)") : (slot.slot + " " + (window.__k1cI18n ? __k1cI18n.t("edit_material") : "Edit Material"));
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "k1c-cfs-cancel-btn";
@@ -1059,19 +1212,7 @@
     body.appendChild(colorWrap);
 
     const select = document.createElement("select");
-    const mergedTypes = MATERIAL_TYPES.slice();
-    if (DB_PRESETS_BY_TYPE) {
-      Object.keys(DB_PRESETS_BY_TYPE).forEach(function (k) {
-        if (k && mergedTypes.indexOf(k) === -1) mergedTypes.push(k);
-      });
-    }
-    mergedTypes.filter(function (m) {
-      if (slot.is_holder) return true;
-      var u = String(m || "").toUpperCase();
-      if (!DB_ALLOW_CF && (u.indexOf("-CF") !== -1 || u.indexOf("-GF") !== -1)) return false;
-      if (u.indexOf("GLOW") !== -1 || u.indexOf("85A") !== -1) return false;
-      return true;
-    }).forEach(function (material) {
+    MATERIAL_TYPES.filter(function (m) { return DB_ALLOW_CF || (m.indexOf("-CF") === -1 && m.indexOf("-GF") === -1); }).forEach(function (material) {
       const option = document.createElement("option");
       option.value = material;
       option.textContent = material;
@@ -1183,6 +1324,33 @@
     grid.appendChild(nameField);
     grid.appendChild(createField("Min Temp", tempMinInput));
     grid.appendChild(createField("Max Temp", tempMaxInput));
+    var remInfo = computeSlotRemaining(slot);
+    if (remInfo) {
+      const remBox = document.createElement("div");
+      remBox.style.cssText = "display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);";
+      const bar = document.createElement("div");
+      bar.style.cssText = "flex:1;height:10px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;";
+      const fill = document.createElement("div");
+      fill.style.cssText = "height:100%;border-radius:999px;width:" + remInfo.pct + "%;background:" + (remInfo.pct <= 15 ? "#ff6b6b" : normalizeColor(slot.color)) + ";";
+      bar.appendChild(fill);
+      const lbl = document.createElement("span");
+      lbl.style.cssText = "font-size:13px;font-weight:600;color:#e2e8f0;white-space:nowrap;";
+      var pfx = remInfo.source ? (remInfo.source + " · ") : (remInfo.hasRfid ? "RFID · " : "");
+      lbl.textContent = pfx + remInfo.pct + "%" + (remInfo.grams != null ? " (" + (remInfo.source === "SM" ? "" : "~") + remInfo.grams + "g)" : "");
+      remBox.appendChild(bar);
+      remBox.appendChild(lbl);
+      const remField = createField("Remaining", remBox);
+      remField.classList.add("wide");
+      grid.appendChild(remField);
+    } else if (slot && slot.present) {
+      const noRemBox = document.createElement("div");
+      noRemBox.style.cssText = "width:100%;padding:9px 12px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);font-size:12px;color:#94a3b8;";
+      var isDe = (window.__k1cI18n && __k1cI18n.getLang && __k1cI18n.getLang() === "de") || (document.documentElement.lang || "").toLowerCase().indexOf("de") === 0;
+      noRemBox.textContent = isDe ? "Manuelle Spule (keine Gewichtsdaten)" : "Manual spool (no weight data)";
+      const remField = createField("Remaining", noRemBox);
+      remField.classList.add("wide");
+      grid.appendChild(remField);
+    }
     body.appendChild(grid);
     card.appendChild(body);
 
@@ -1212,8 +1380,17 @@
         save
       );
     };
+    if (rfidReadOnly) {
+      colorInput.disabled = true;
+      colorOverlay.style.display = "none";
+      select.disabled = true;
+      vendorSelect.disabled = true;
+      nameSelect.disabled = true;
+      save.style.display = "none";
+      cancel.style.display = "none";
+    }
     actions.appendChild(cancel);
-    actions.appendChild(save);
+    if (!rfidReadOnly) actions.appendChild(save);
     card.appendChild(actions);
 
     modal.addEventListener("click", function (event) {
@@ -1331,7 +1508,7 @@
     ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;";
     var box = document.createElement("div");
     box.style.cssText = "background:#1e1e24;color:#f3f4f6;border:1px solid rgba(255,255,255,.15);border-radius:12px;max-width:1180px;width:100%;max-height:92vh;overflow-y:auto;padding:16px;";
-    var base = window.location.protocol + "//" + window.location.hostname + ":7126/server/files/config/Helper-Script/graphs/";
+    var base = window.location.protocol + "//" + window.location.hostname + ":7125/server/files/config/Helper-Script/graphs/";
     function loadSvg(url, slotId, emptyMsg) {
       fetch(url).then(function (r) { if (!r.ok) throw new Error(); return r.text(); }).then(function (txt) {
         var el = box.querySelector("#" + slotId); if (!el) return;
@@ -1390,7 +1567,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     sgBtn.title = trSg("sg_title", "Input Shaper Resonance Graphs (X / Y)");
     sgBtn.style.display = "none";
     sgBtn.onclick = function () { openShaperGraphsModal(); };
-    fetch(window.location.protocol + "//" + window.location.hostname + ":7126/server/files/config/Helper-Script/restore_input_shapers.cfg").then(function (r) { if (r.ok) sgBtn.style.display = ""; }).catch(function () {});
+    fetch(window.location.protocol + "//" + window.location.hostname + ":7125/server/files/config/Helper-Script/restore_input_shapers.cfg").then(function (r) { if (r.ok) sgBtn.style.display = ""; }).catch(function () {});
 
     const mapBtn = document.createElement("button");
     mapBtn.type = "button";
@@ -1402,6 +1579,9 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     mapBtn.title = "Map G-Code filament types/colors to CFS-C slots and start print";
     mapBtn.onclick = async function () {
       closeModal();
+      // Use the Map & Print dialog from k1c-cfs-map.js (sends BOX_MODIFY_TN and leaves slot info untouched).
+      // The legacy inline dialog below is only a fallback if that script failed to load.
+      if (typeof window.openMapAndPrintModal === "function") { window.openMapAndPrintModal(""); return; }
       const overlay = document.createElement("div");
       overlay.id = MODAL_ID;
       overlay.setAttribute("style", "position:fixed;inset:0;background:rgba(0,0,0,0.82);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;");
@@ -1524,7 +1704,9 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     renderToggle();
     autoLbl.appendChild(swTrack);
     autoLbl.appendChild(autoTxt);
-    fetch("/cfs-gate/enabled").then(r => r.ok ? r.json() : null).then(d => {
+    // /cfs-gate/* is served by the material editor (port 8088), not by Mainsail.
+    const gateBase = window.location.protocol + "//" + window.location.hostname + ":8088";
+    fetch(gateBase + "/cfs-gate/enabled", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(d => {
       if (d) {
         if (d.mode && ["always", "mismatch", "off"].includes(d.mode)) {
           gateMode = d.mode;
@@ -1541,7 +1723,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       localStorage.setItem("cfs_auto_map_mode", gateMode);
       localStorage.setItem("cfs_auto_map_modal", gateMode === "always" ? "1" : "0");
       renderToggle();
-      fetch("/cfs-gate/enabled", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: gateMode, enabled: gateMode === "always" }) }).catch(()=>{});
+      fetch(gateBase + "/cfs-gate/enabled", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: gateMode, enabled: gateMode === "always" }) }).catch(()=>{});
       fetch("/printer/gcode/script", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ script: "SAVE_VARIABLE VARIABLE=cfs_auto_map VALUE=" + (gateMode === "always" ? 1 : (gateMode === "mismatch" ? 0 : 2)) }) }).catch(()=>{});
     };
     mapGroup.appendChild(mapBtn);
@@ -1633,7 +1815,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     const hVendorRaw = String((cachedHolder && cachedHolder.vendor) || "").trim();
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(cachedHolder && cachedHolder.color) : "";
-    const hPresent = lllSensorInstalled ? lllFilamentDetected : true;
+    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat); const hPresent = (lllSensorInstalled ? lllFilamentDetected : true) || hStaged;
     const anyCfsSelected = latestSlots.some(function (x) { return !x.is_holder && x.selected; });
     const hLoaded = hPresent && extFilamentDetected && !anyCfsSelected;
     return {
@@ -1641,12 +1823,14 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       display_label: "Spool Holder",
       is_holder: true,
       box_id: 0,
-      material_index: 0,
+      material_index: -1,
       state: hPresent ? 1 : 0,
       status: hPresent ? (hHasMat ? "Ready" : "Loaded") : "Empty",
       present: hPresent,
       selected: hLoaded,
-      rfid: "",
+      rfid: hStaged ? "1" : "",
+      spool_id: (cachedHolder && Number(cachedHolder.spool_id) > 0) ? Number(cachedHolder.spool_id) : 0,
+      remaining_weight: (cachedHolder && Number(cachedHolder.rem_g) > 0) ? Number(cachedHolder.rem_g) : 0,
       type: hPresent ? (hHasMat ? hTypeRaw : "External") : "Empty",
       name: hHasMat ? hNameRaw : "",
       vendor: hVendorRaw,
@@ -1669,47 +1853,13 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     } else {
       var hBuilt = buildStandaloneHolderSlot();
       incoming = incoming.map(function (x) {
-        return (x && x.is_holder) ? Object.assign({}, x, hBuilt, { slot: x.slot || "EXT", display_label: x.display_label || "Spool Holder" }) : x;
+        // Keep nexusp's own holder data (box id, material code) for saving.
+        return (x && x.is_holder) ? Object.assign({}, x, hBuilt, { slot: x.slot || "EXT", display_label: x.display_label || "Spool Holder", box_id: typeof x.box_id === "number" ? x.box_id : 0, raw: x.raw || {} }) : x;
       });
     }
-    if (connected) {
-      var realCfs = incoming.filter(function (x) { return x && !x.is_holder; });
-      if (realCfs.length) {
-        try { window.localStorage.setItem("k1c_cfs_slots_cache", JSON.stringify(realCfs)); } catch (e) {}
-      }
-    } else {
-      var cachedCfs = null;
-      try { cachedCfs = JSON.parse(window.localStorage.getItem("k1c_cfs_slots_cache") || "null"); } catch (e) {}
-      if (Array.isArray(cachedCfs) && cachedCfs.length) {
-        incoming = incoming.filter(function (x) { return x && x.is_holder; }).concat(cachedCfs);
-      } else if (!incoming.some(function (x) { return x && !x.is_holder; })) {
-        if (false) {
-          ["1A", "1B", "1C", "1D"].forEach(function (lbl, idx) {
-            incoming.push({
-              slot: lbl, display_label: lbl, is_holder: false, box_id: 1,
-              material_index: idx, state: 0, status: "Empty", present: false,
-              selected: false, rfid: "", spool_id: 0, remaining_weight: 0,
-              type: "Empty", name: "", vendor: "", manufacturer: "",
-              material_db_id: "", color: "#64748b", temp_min: 0, temp_max: 0,
-              used_material_length: 0, raw: {}
-            });
-          });
-        }
-      }
+    if (!connected) {
       incoming = incoming.map(function (x) {
-        if (x.is_holder) return x;
-        var hasCachedMat = x.type && x.type !== "Empty" && x.type !== "NONE";
-        return Object.assign({}, x, { present: false, selected: false, _pausedHasMat: hasCachedMat });
-      });
-    }
-    if (nexuspPaused || !connected) {
-      if (Array.isArray(cachedDbCfsSlots) && cachedDbCfsSlots.length) {
-        incoming = incoming.filter(function (x) { return x && x.is_holder; }).concat(cachedDbCfsSlots);
-      }
-      incoming = incoming.map(function (x) {
-        if (x.is_holder) return x;
-        var hasCachedMat = !!(x.type && x.type !== "Empty" && x.type !== "NONE");
-        return Object.assign({}, x, { present: false, selected: false, _pausedHasMat: hasCachedMat });
+        return x.is_holder ? x : Object.assign({}, x, { present: false, selected: false, type: "Empty" });
       });
     }
     latestSlots = incoming;
@@ -1785,9 +1935,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
 
     latestSlots.forEach(function (slot) {
       const item = document.createElement("div");
-      const isPausedCfs = !!(!slot.is_holder && slot._pausedHasMat);
-      item.className = "k1c-cfs-item" + ((selectedSlot === slot.slot && !isPausedCfs) ? " active" : "") + ((!slot.present && !isPausedCfs) ? " empty" : "");
-      if (isPausedCfs) { item.style.opacity = "0.48"; item.style.filter = "saturate(0.75)"; }
+      const isHolderInactive = !!(slot.is_holder && slot.present && !slot.selected); item.className = "k1c-cfs-item" + ((selectedSlot === slot.slot && !isHolderInactive) ? " active" : "") + (!slot.present ? " empty" : ""); if (isHolderInactive) { item.style.opacity = "0.48"; item.style.filter = "saturate(0.75)"; }
       item.style.setProperty("--spool-color", normalizeColor(slot.color));
       if (slot.present) {
         item.onclick = function () {
@@ -1810,44 +1958,38 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       channel.textContent = slot.display_label || ("Channel " + slot.slot);
       const type = document.createElement("span");
       type.className = "k1c-cfs-type";
-      type.textContent = slot.is_holder ? (slot.type && slot.type !== "Empty" ? String(slot.type) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty")) : ((slot.present || slot._pausedHasMat) ? String(slot.type || (window.__k1cI18n ? __k1cI18n.t("unknown") : "Unknown")) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty"));
+      type.textContent = slot.is_holder ? (slot.type && slot.type !== "Empty" ? String(slot.type) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty")) : (slot.present ? String(slot.type || (window.__k1cI18n ? __k1cI18n.t("unknown") : "Unknown")) : (window.__k1cI18n ? __k1cI18n.t("empty") : "Empty"));
       info.appendChild(channel);
       info.appendChild(type);
-      const hasAnyMat = slot.is_holder ? (slot.type && slot.type !== "Empty") : !!(slot.present || slot._pausedHasMat);
-      if (hasAnyMat) {
-        const vStr = String(slot.vendor || slot.manufacturer || "").trim();
-        const nStr = String(slot.name || "").trim();
-        let subTxt = "";
-        if (vStr && nStr) {
-          subTxt = nStr.toLowerCase().indexOf(vStr.toLowerCase()) === 0 ? nStr : (vStr + " · " + nStr);
-        } else {
-          subTxt = nStr || vStr;
-        }
-        if (subTxt) {
-          const subEl = document.createElement("span");
-          subEl.textContent = subTxt;
-          subEl.title = subTxt;
-          subEl.style.cssText = "display:block;font-size:11px;line-height:1.2;color:#b8c0cc;opacity:0.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;margin-top:1px;";
-          info.appendChild(subEl);
-        }
+      var bnLabel = resolveSlotBrandAndName(slot);
+      if (bnLabel) {
+        var bnEl = document.createElement("div");
+        bnEl.className = "k1c-cfs-brand-name";
+        bnEl.style.cssText = "font-size:11px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;max-width:155px;";
+        bnEl.title = bnLabel;
+        bnEl.textContent = bnLabel;
+        info.appendChild(bnEl);
       }
       var rem = computeSlotRemaining(slot);
       if (rem) {
         if (typeof item !== "undefined" && item && item.dataset) {
           item.dataset.rfidRem = rem.pct + "%" + (rem.grams != null ? " (~" + rem.grams + "g)" : "");
         }
+        info.style.minWidth = "0";
+        info.style.flex = "1";
         var remWrap = document.createElement("div");
-        remWrap.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;color:#b8c0cc;";
-        var bar = document.createElement("div");
-        bar.style.cssText = "flex:1;max-width:64px;height:4px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;";
-        var fill = document.createElement("div");
-        fill.style.cssText = "height:100%;width:" + rem.pct + "%;background:" + (rem.pct <= 15 ? "#ff6b6b" : normalizeColor(slot.color)) + ";";
-        bar.appendChild(fill);
+        remWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;margin-top:5px;width:100%;font-size:11px;color:#b8c0cc;";
         var lbl = document.createElement("span");
+        lbl.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;";
         var prefix = rem.source ? (rem.source + " · ") : (rem.hasRfid ? "RFID · " : "");
         lbl.textContent = prefix + rem.pct + "%" + (rem.grams != null ? " (" + (rem.source === "SM" ? "" : "~") + rem.grams + "g)" : "");
-        remWrap.appendChild(bar);
+        var bar = document.createElement("div");
+        bar.style.cssText = "width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.08);overflow:hidden;";
+        var fill = document.createElement("div");
+        fill.style.cssText = "height:100%;border-radius:999px;transition:width .25s ease;width:" + rem.pct + "%;background:" + (rem.pct <= 15 ? "#ff6b6b" : normalizeColor(slot.color)) + ";";
+        bar.appendChild(fill);
         remWrap.appendChild(lbl);
+        remWrap.appendChild(bar);
         info.appendChild(remWrap);
       }
       main.appendChild(info);
@@ -1855,9 +1997,12 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "k1c-cfs-edit-inline";
-      edit.title = "Edit";
+      const rfidReadOnly = isSlotRfid(slot);
+      edit.title = rfidReadOnly ? "RFID (Nur Ansicht)" : "Edit";
       edit.disabled = !slot.present;
-      edit.appendChild(createSvgPath("M3 17.2v4.5h4.5l11-11.1-4.5-4.5L3 17.2zm18.7-10.3c.4-.4.4-1 0-1.4l-3.1-3.1c-.4-.4-1-.4-1.4 0l-2.2 2.2 4.5 4.5 2.2-2.2z"));
+      edit.appendChild(createSvgPath(rfidReadOnly
+        ? "M12 4.5C7 4.5 2.7 7.6 1 12c1.7 4.4 6 7.5 11 7.5s9.3-3.1 11-7.5c-1.7-4.4-6-7.5-11-7.5zM12 17c-2.8 0-5-2.2-5-5s2.2-5 5-5 5 2.2 5 5-2.2 5-5 5zm0-8c-1.7 0-3 1.3-3 3s1.3 3 3 3 3-1.3 3-3-1.3-3-3-3z"
+        : "M3 17.2v4.5h4.5l11-11.1-4.5-4.5L3 17.2zm18.7-10.3c.4-.4.4-1 0-1.4l-3.1-3.1c-.4-.4-1-.4-1.4 0l-2.2 2.2 4.5 4.5 2.2-2.2z"));
       edit.onclick = function (event) {
         event.stopPropagation();
         if (!slot.present) return;
@@ -1888,10 +2033,17 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     const isPresent = !!(selectedSlotData && selectedSlotData.present);
     const isHolderSelected = !!(selectedSlotData && selectedSlotData.is_holder);
     const col1CollisionLock = !!(lllSensorInstalled && !nexuspPaused && lllFilamentDetected && !extFilamentDetected);
+    // Without the FLY-LLL Plus: the Spool Holder is in use when the toolhead sensor
+    // detects filament and no CFS-C slot is loaded (manually fed external spool).
+    const holderSlotData = latestSlots.find(function (s) { return s.is_holder; });
+    const holderInHead = !!(holderSlotData && holderSlotData.selected);
     const holderReady = lllSensorInstalled
       ? !!(isHolderSelected && nexuspPaused && lllFilamentDetected && extFilamentDetected)
-      : !!(isHolderSelected && nexuspPaused && extFilamentDetected);
-    const matrixBlock = isHolderSelected ? !holderReady : col1CollisionLock;
+      : !!(isHolderSelected && extFilamentDetected && holderInHead);
+    // A CFS-C retract with an external filament in the head ends in FR0122
+    // ("current material unknown"): retract it from the Spool Holder instead.
+    const extInHeadNoLll = !lllSensorInstalled && holderInHead;
+    const matrixBlock = isHolderSelected ? !holderReady : (col1CollisionLock || extInHeadNoLll);
     if (feedBtnEl) {
       const allowHolderFeed = holderReady;
       feedBtnEl.disabled = actionLocked || !!actionSlot || matrixBlock || (!allowHolderFeed && isLoaded) || !isPresent;
@@ -1922,15 +2074,22 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     try {
       const res = await queryKlipperObject("filament_switch_sensor%20lll_plus_sensor&filament_switch_sensor%20filament_sensor&gcode_macro%20_LLL_WATCHER_STATE");
       const st = (res && res.result && res.result.status) || {};
-      const hasLll = Object.prototype.hasOwnProperty.call(st, "filament_switch_sensor lll_plus_sensor");
+      // Klipper also returns objects that do not exist, as an empty {}: test a
+      // field, not the key, or a removed FLY-LLL Plus looks installed and empty
+      // (Spool Holder greyed out and not editable).
+      const has = function (key, field) {
+        return !!st[key] && Object.prototype.hasOwnProperty.call(st[key], field);
+      };
+      const hasLll = has("filament_switch_sensor lll_plus_sensor", "filament_detected");
       const lllDet = hasLll ? !!st["filament_switch_sensor lll_plus_sensor"].filament_detected : false;
-      const extDet = Object.prototype.hasOwnProperty.call(st, "filament_switch_sensor filament_sensor")
+      const extDet = has("filament_switch_sensor filament_sensor", "filament_detected")
         ? !!st["filament_switch_sensor filament_sensor"].filament_detected
         : false;
-      const hasWatcher = Object.prototype.hasOwnProperty.call(st, "gcode_macro _LLL_WATCHER_STATE");
+      const hasWatcher = has("gcode_macro _LLL_WATCHER_STATE", "nexusp_paused");
+      // Without the FLY-LLL Plus watcher nexusp is never paused.
       const nPaused = hasWatcher
         ? (Number(st["gcode_macro _LLL_WATCHER_STATE"].nexusp_paused) === 1)
-        : true;
+        : false;
       if (hasLll !== lllSensorInstalled || lllDet !== lllFilamentDetected || extDet !== extFilamentDetected || nPaused !== nexuspPaused) {
         const wasPaused = nexuspPaused;
         lllSensorInstalled = hasLll;
@@ -1952,7 +2111,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
           if (!item.is_holder) return item;
           const hPresent = lllSensorInstalled ? lllFilamentDetected : true;
           const anyCfs = baseList.some(function (x) { return !x.is_holder && x.selected; });
-          const hLoaded = hPresent && extFilamentDetected && !anyCfs;
+          const hLoaded = (lllSensorInstalled ? lllFilamentDetected : extFilamentDetected) && !anyCfs;
           const knownType = (item.type && item.type !== "Empty" && item.type !== "External") ? item.type : cType;
           const hasMat = knownType !== "";
           return Object.assign({}, item, {
@@ -1969,37 +2128,8 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     } catch (e) {}
   }
 
-  function pollExtAndCachedCfs() {
-    try {
-      fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool")
-        .then(function(r){ return r.ok ? r.json() : null; })
-        .then(function(d){
-          if (!d) return;
-          var es = d.ext_spool;
-          var nextStr = (es && Number(es.spool_id) !== 0 && es.type)
-            ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: es.type || "", name: es.name || "", color: es.color || "", rem_g: Number(es.rem_g || 0) })
-            : "";
-          var slotsUpdated = false;
-          if (Array.isArray(d.cfs_slots) && d.cfs_slots.length) {
-            var nextCfsStr = JSON.stringify(d.cfs_slots);
-            var prevCfsStr = cachedDbCfsSlots ? JSON.stringify(cachedDbCfsSlots) : "";
-            cachedDbCfsSlots = d.cfs_slots;
-            if (nextCfsStr !== prevCfsStr) slotsUpdated = true;
-          }
-          var curStr = window.localStorage.getItem("k1c_cfs_holder_cache") || "";
-          if (nextStr !== curStr || slotsUpdated) {
-            if (nextStr) window.localStorage.setItem("k1c_cfs_holder_cache", nextStr);
-            else window.localStorage.removeItem("k1c_cfs_holder_cache");
-            if (typeof render === "function") render(latestSlots.filter(function(x){ return !x.is_holder; }), latestConnected);
-          }
-        }).catch(function(){});
-    } catch(e) {}
-  }
-  pollExtAndCachedCfs();
-
   function poll() {
     pollHolderSensors();
-    pollExtAndCachedCfs();
     if (latestConnected) requestBoxsInfo();
     else connectWs();
   }
@@ -2243,12 +2373,18 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     .catch(err => {});
   }
 })();
+// Is the CFS-C in use (as opposed to the external spool)? The previous check looked
+// for CFS_MAP_TOOL / BOX_GO_TO_EXTRUDER / BOX_START_PRINT, which K1 Max 2025 firmware
+// does not have, so it always answered "no" and Map & Print never auto-opened.
 window.__isCfsNexusActive = async function() {
   try {
-    const r = await fetch("/printer/gcode/help");
-    const j = await r.json();
-    const res = j.result || {};
-    return Boolean(res.CFS_MAP_TOOL || res.BOX_GO_TO_EXTRUDER || res.BOX_START_PRINT);
+    const r = await fetch("/printer/objects/query?gcode_macro%20_LLL_WATCHER_STATE&filament_switch_sensor%20lll_plus_sensor&box=state");
+    const st = ((await r.json()).result || {}).status || {};
+    const watcher = st["gcode_macro _LLL_WATCHER_STATE"];
+    if (watcher && Number(watcher.nexusp_paused) === 1) return false;   // nexusp paused: external spool mode
+    const lll = st["filament_switch_sensor lll_plus_sensor"];
+    if (lll && lll.filament_detected) return false;                     // filament in the FLY-LLL Plus
+    return !!(st.box && String(st.box.state || "").toLowerCase() === "connect");
   } catch (e) {
     return true;
   }
@@ -2330,21 +2466,32 @@ if (!window.__cfsAutoMapInitSynced) {
   }, 2500);
 }
 
+// Should a print start open Map & Print first? Uses the 3-way switch next to the
+// Map button: "always", "mismatch" (only if the loaded CFS-C filaments do not match
+// the G-code) or "off". Never when the CFS-C is not active (external spool).
+window.__cfsShouldOpenMap = async function(fn) {
+  const mode = localStorage.getItem("cfs_auto_map_mode") || (localStorage.getItem("cfs_auto_map_modal") === "0" ? "mismatch" : "always");
+  if (mode === "off") return false;
+  if (typeof window.__isCfsNexusActive === "function" && !(await window.__isCfsNexusActive())) return false;
+  if (mode !== "mismatch") return true;
+  try {
+    // On a match, the material editor has already sent the BOX_MODIFY_TN mapping to Klipper.
+    const gateBase = window.location.protocol + "//" + window.location.hostname + ":8088";
+    const r = await fetch(gateBase + "/cfs-gate/check?filename=" + encodeURIComponent(fn), { cache: "no-store" });
+    if (r.ok) {
+      const d = await r.json();
+      return !(d && d.match === true);
+    }
+  } catch (e) {}
+  return true;
+};
+
 if (!window.__cfsStartInterceptorInstalled) {
   window.__cfsStartInterceptorInstalled = true;
-  window.__cfsBypassStartOnce = false;
 
-  const shouldInterceptPrint = async () => {
-    if (window.__cfsBypassStartOnce) {
-      window.__cfsBypassStartOnce = false;
-      return false;
-    }
-    if (localStorage.getItem("cfs_auto_map_modal") === "0") return false;
-    if (typeof window.__isCfsNexusActive === "function") {
-      return await window.__isCfsNexusActive();
-    }
-    return true;
-  };
+  // The original send() below does not pass through this wrapper again, so no
+  // "bypass once" flag is needed (one used to stay set and skip the next print).
+  const shouldInterceptPrint = (fn) => window.__cfsShouldOpenMap(fn);
 
   const origSend = WebSocket.prototype.send;
   WebSocket.prototype.send = function(data) {
@@ -2354,11 +2501,10 @@ if (!window.__cfsStartInterceptorInstalled) {
         if (msg && msg.method === "printer.print.start" && msg.params && msg.params.filename) {
           const fn = msg.params.filename;
           const ws = this;
-          shouldInterceptPrint().then((yes) => {
+          shouldInterceptPrint(fn).then((yes) => {
             if (yes && typeof window.openMapAndPrintModal === "function") {
               window.openMapAndPrintModal(fn, false);
             } else {
-              window.__cfsBypassStartOnce = true;
               origSend.call(ws, data);
             }
           });
@@ -2372,11 +2518,10 @@ if (!window.__cfsStartInterceptorInstalled) {
         if (msg && msg.method === "printer.gcode.script" && m) {
           const fn = m.slice(1, 2).join("").trim();
           const ws = this;
-          shouldInterceptPrint().then((yes) => {
+          shouldInterceptPrint(fn).then((yes) => {
             if (yes && typeof window.openMapAndPrintModal === "function") {
               window.openMapAndPrintModal(fn, false);
             } else {
-              window.__cfsBypassStartOnce = true;
               origSend.call(ws, data);
             }
           });
@@ -2409,9 +2554,7 @@ if (!window.__cfsHttpStartInterceptor) {
         try { fn = JSON.parse(init.body).filename || ""; } catch (e) {}
       }
       if (fn) {
-        const autoOn = localStorage.getItem("cfs_auto_map_modal") !== "0";
-        const active = typeof window.__isCfsNexusActive !== "function" || await window.__isCfsNexusActive();
-        if (autoOn && active && typeof window.openMapAndPrintModal === "function") {
+        if (typeof window.openMapAndPrintModal === "function" && await window.__cfsShouldOpenMap(fn)) {
           window.openMapAndPrintModal(fn, false);
           return new Response(JSON.stringify({ result: "ok" }), { status: 200, headers: { "Content-Type": "application/json" } });
         }
@@ -2432,8 +2575,12 @@ if (!window.__cfsHttpStartInterceptor) {
       if (!fn && String(this.__cfsUrl || "").indexOf("/printer/print/start") !== -1 && typeof body === "string") {
         try { fn = JSON.parse(body).filename || ""; } catch (e) {}
       }
-      if (fn && localStorage.getItem("cfs_auto_map_modal") !== "0" && typeof window.openMapAndPrintModal === "function") {
-        window.openMapAndPrintModal(fn, false);
+      if (fn && typeof window.openMapAndPrintModal === "function") {
+        const xhr = this;
+        window.__cfsShouldOpenMap(fn).then((yes) => {
+          if (yes) window.openMapAndPrintModal(fn, false);
+          else origXhrSend.call(xhr, body);
+        });
         return;
       }
     } catch (e) {}
@@ -2900,5 +3047,27 @@ if (!window.__cfsHttpStartInterceptor) {
       card.style.opacity = (hidden && inEdit) ? "0.5" : "1";
     }
   }, 350);
-})();
 
+setInterval(function(){
+  try {
+    fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool")
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        var es = d && d.ext_spool;
+        var nextStr = (es && Number(es.spool_id) !== 0 && es.type)
+          ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: es.type || "", color: es.color || "", rem_g: Number(es.rem_g || 0) })
+          : "";
+        var curStr = window.localStorage.getItem("k1c_cfs_holder_cache") || "";
+        // Keep a manual Spool Holder entry when Spoolman has no spool assigned.
+        var isManual = false; try { isManual = !!(JSON.parse(curStr || "null") || {}).manual; } catch (e) {}
+        if (!nextStr && isManual) return;
+        if (nextStr !== curStr) {
+          if (nextStr) window.localStorage.setItem("k1c_cfs_holder_cache", nextStr);
+          else window.localStorage.removeItem("k1c_cfs_holder_cache");
+          if (typeof render === "function") render(latestSlots.filter(function(x){ return !x.is_holder; }), latestConnected);
+        }
+      }).catch(function(){});
+  } catch(e) {}
+}, 2500);
+
+})();

@@ -583,6 +583,128 @@ def _sm_req(u, path, method="GET", body=None):
         raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw else {}
 
+def _detect_sm_variant(name, chex):
+    nm = str(name or "").lower()
+    h = str(chex or "").strip().lstrip("#").upper()
+    if any(k in nm for k in ("transparent", "clear", "natur")): return "#E2E8F080"
+    if len(h) == 8 and int(h[6:8], 16) < 245: return "#E2E8F080"
+    if any(k in nm for k in ("-cf", "-gf", "carbon", "glass")): return "#334155"
+    if "glow" in nm: return "#86EFAC"
+    if any(k in nm for k in ("silk", "glossy")): return "#FDE68A"
+    if "matte" in nm: return "#64748B"
+    if any(k in nm for k in ("white", "weiß", "weiss")): return "#FFFFFF"
+    if len(h) >= 6:
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            if r >= 235 and g >= 235 and b >= 235: return "#FFFFFF"
+        except Exception:
+            pass
+    return ""
+
+def _upsert_db_id_comment(cmt, pid):
+    import re
+    s = str(cmt or "").strip()
+    tag = f"Creality DB ID: {pid}"
+    if re.search(r"Creality DB ID:\s*\d{5}", s):
+        return re.sub(r"Creality DB ID:\s*\d{5}", tag, s)
+    return f"{s} | {tag}".strip(" |") if s else tag
+
+def _find_existing_db_id(db_list, brand, name, cmt, desired_variant=""):
+    import re
+    vm = load_variant_map()
+    existing_ids = {str(i.get("base", {}).get("id", "")).strip() for i in db_list}
+    def _matches_var(pid):
+        if not desired_variant: return True
+        return str(vm.get(pid, "")).upper().startswith(desired_variant[:7].upper())
+    def _norm_nm(s):
+        v = re.sub(r"\([^)]*\)", "", str(s or "")).strip().lower()
+        return re.sub(r"\s+", " ", v)
+    br_l = str(brand or "").strip().lower()
+    nm_l = _norm_nm(name)
+    if br_l == "creality":
+        for it in db_list:
+            b, kv = it.get("base", {}), it.get("kvParam", {})
+            pid = str(b.get("id", "")).strip()
+            ibr = str(b.get("brand") or kv.get("filament_vendor") or "").strip().lower()
+            inm = _norm_nm(b.get("name") or "")
+            if ibr == "creality" and (nm_l == inm or nm_l in inm or inm in nm_l): return pid
+        return "01001"
+    m_id = re.search(r"Creality DB ID:\s*(\d{5})", str(cmt or ""))
+    if m_id and m_id.group(1) in existing_ids and _matches_var(m_id.group(1)):
+        return m_id.group(1)
+    for it in db_list:
+        b, kv = it.get("base", {}), it.get("kvParam", {})
+        pid = str(b.get("id", "")).strip()
+        ibr = str(b.get("brand") or kv.get("filament_vendor") or "").strip().lower()
+        inm = _norm_nm(b.get("name") or "")
+        if br_l == ibr and nm_l == inm and _matches_var(pid): return pid
+    return ""
+
+def spoolman_import_preview(body=None):
+    u = _sm_url(load_settings(), body)
+    db_list = load_db().get("result", {}).get("list", [])
+    out = []
+    for f in _sm_req(u, "/filament"):
+        br = str((f.get("vendor") or {}).get("name") or "Generic").strip()
+        nm = str(f.get("name") or "PLA").strip()
+        chex = str(f.get("color_hex") or "").strip().lstrip("#").upper()
+        color = _detect_sm_variant(nm, chex)
+        linked_id = _find_existing_db_id(db_list, br, nm, f.get("comment"), color)
+        out.append({"sm_id": f.get("id"), "brand": br, "name": nm, "type": str(f.get("material") or "PLA").strip(),
+                    "nozzle": int(float(f.get("settings_extruder_temp") or 215)), "bed": int(float(f.get("settings_bed_temp") or 60)),
+                    "density": float(f.get("density") or 1.24), "color": color, "linked_id": linked_id})
+    return out
+
+def import_from_spoolman(sm_ids=None, body=None):
+    import re
+    u = _sm_url(load_settings(), body)
+    sel = {int(x) for x in (sm_ids or []) if str(x).isdigit()}
+    if not sel: return {"imported": 0}
+    data = load_db()
+    items = data.get("result", {}).get("list", [])
+    tpl = next((i for i in items if i.get("base", {}).get("id") == "01001"), items[0])
+    vm = load_variant_map()
+    st_cfg = load_settings()
+    imported = 0
+    for f in _sm_req(u, "/filament"):
+        fid = f.get("id")
+        if fid not in sel: continue
+        br = str((f.get("vendor") or {}).get("name") or "Generic").strip() or "Generic"
+        nm = str(f.get("name") or "PLA").strip() or "PLA"
+        raw_mtype = str(f.get("material") or "PLA").strip() or "PLA"
+        chk_str = f"{raw_mtype} {nm}".upper()
+        if not st_cfg.get("allow_cf") and re.search(r"-(CF|GF)\b|CARBON|GLASS", chk_str): continue
+        if not st_cfg.get("allow_glow") and re.search(r"\bGLOW\b", chk_str): continue
+        if not st_cfg.get("allow_soft") and re.search(r"\b(TPU|TPE)\b", chk_str): continue
+        chex = str(f.get("color_hex") or "").strip().lstrip("#").upper()
+        color = _detect_sm_variant(nm, chex)
+        cmt = str(f.get("comment") or "")
+        if _find_existing_db_id(items, br, nm, cmt, color) or br.lower() == "creality": continue
+        pid = _next_custom_id(raw_mtype, items)
+        noz = str(int(float(f.get("settings_extruder_temp") or 215)))
+        bed = str(int(float(f.get("settings_bed_temp") or 60)))
+        dens = float(f.get("density") or 1.24)
+        if color: vm[pid] = color
+        entry = build_entry(tpl, pid, br, nm, _normalize_base_mtype(raw_mtype), noz, noz, bed, "15", dens, 55, 6)
+        items.append(entry)
+        mark_pending(pid)
+        imported += 1
+        new_cmt = _upsert_db_id_comment(cmt, pid)
+        if new_cmt != cmt.strip():
+            try: _sm_req(u, f"/filament/{fid}", "PATCH", {"comment": new_cmt})
+            except Exception: pass
+        try:
+            for sp in _sm_req(u, "/spool"):
+                if (sp.get("filament") or {}).get("id") == fid:
+                    sc = str(sp.get("comment") or "").strip()
+                    new_sc = _upsert_db_id_comment(sc, pid)
+                    if new_sc != sc: _sm_req(u, f"/spool/{sp.get('id')}", "PATCH", {"comment": new_sc})
+        except Exception: pass
+    save_variant_map(vm)
+    save_db(data)
+    sync_all_targets(data)
+    return {"imported": imported}
+
 def spoolman_preview(body=None):
     u = _sm_url(load_settings(), body)
     exist = {(str((f.get("vendor") or {}).get("name","")).strip().lower(), str(f.get("name","")).strip().lower()) for f in _sm_req(u, "/filament")}
@@ -881,6 +1003,19 @@ def save_settings(cfg):
     threading.Thread(target=lambda: (_sync_spoolman_nav(data), sync_all_targets(load_db())), daemon=True).start()
     return data
 
+VARIANT_MAP_PATH = os.path.join(WEB_ROOT, "variant_map.json")
+def load_variant_map():
+    try:
+        return json.load(open(VARIANT_MAP_PATH, "r", encoding="utf-8")) if os.path.exists(VARIANT_MAP_PATH) else {}
+    except Exception:
+        return {}
+def save_variant_map(vm):
+    try:
+        with open(VARIANT_MAP_PATH, "w", encoding="utf-8") as f:
+            json.dump(vm, f, indent=2)
+    except Exception:
+        pass
+
 def load_db():
     with open(DB_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -1006,6 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
                         "type": b.get("meterialType", ""), "nozzle_temp": kv.get("nozzle_temperature", ""),
                         "nozzle_init": kv.get("nozzle_temperature_initial_layer", kv.get("nozzle_temperature", "")),
                         "bed_temp": kv.get("textured_plate_temp", ""), "max_vol": kv.get("filament_max_volumetric_speed", ""),
+                        "color": str(load_variant_map().get(pid, "")),
                         "density": b.get("density", 1.24), "dry_temp": b.get("dryingTemp", 55),
                         "dry_time": b.get("dryingTime", 6), "custom": _is_custom_id(pid), "pending": pid in get_pending()
                     })
@@ -1270,6 +1406,12 @@ class Handler(BaseHTTPRequestHandler):
                         items[idx] = entry; break
                 else:
                     items.append(entry)
+                if "color" in body:
+                    vm = load_variant_map()
+                    cval = str(body.get("color") or "").strip()
+                    if cval: vm[pid] = cval
+                    else: vm.pop(pid, None)
+                    save_variant_map(vm)
                 save_db(data)
                 mark_pending((pid,))
                 sm_res = None
@@ -1406,6 +1548,10 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/spoolman_test":
                 info = _sm_req(_sm_url(load_settings(), body), "/info")
                 self._send_json(200, {"ok": True, "version": info.get("version", "ok")})
+            elif p == "/api/spoolman_import_preview":
+                self._send_json(200, {"ok": True, "items": spoolman_import_preview(body)})
+            elif p == "/api/spoolman_import":
+                self._send_json(200, {"ok": True, **import_from_spoolman(body.get("sm_ids"), body)})
             elif p == "/api/spoolman_preview":
                 self._send_json(200, {"ok": True, "items": spoolman_preview(body)})
             elif p == "/api/spoolman_sync":

@@ -48,7 +48,29 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
   };
   let reqs = [], assigns = [];
 
+  let isExtMode = false;
+
+  function getExternalHolderSlot() {
+    let ch = null;
+    try { ch = JSON.parse(localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
+    let mat = String((ch && ch.type) || "").trim().toUpperCase();
+    let hex = String((ch && ch.color) || "").replace(/^#/, "").toUpperCase().slice(0, 6);
+    let rem = (ch && Number(ch.rem_g) > 0) ? `${Math.round(Number(ch.rem_g))}g` : "";
+    if (!mat || mat === "NONE" || mat === "-1") {
+      const hEl = document.querySelector(".k1c-cfs-item.is-holder:not(.empty), [data-slot='HOLDER']:not(.empty)");
+      if (hEl) {
+        const tpEl = hEl.querySelector(".k1c-cfs-type");
+        const domMat = String((tpEl && tpEl.textContent) || "").trim().toUpperCase();
+        if (domMat && domMat !== "EMPTY" && domMat !== "---") mat = domMat;
+      }
+    }
+    if (!mat || mat === "NONE" || mat === "-1") mat = "External";
+    if (!/^[0-9A-F]{6}$/.test(hex)) hex = "64748B";
+    return [{ id: "EXT", mat, rem, nm: normMat(mat), col: `#${hex}`, nc: hex }];
+  }
+
   function getLoadedSlots() {
+    if (isExtMode) return getExternalHolderSlot();
     const out = [], seen = new Set();
     const parseColorAny = (raw) => {
       if (!raw) return "";
@@ -87,8 +109,48 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
     return out.sort((a, b) => a.id.localeCompare(b.id));
   }
 
+  let loadedSlotsCache = [];
+  const matFamily = (m) => {
+    const u = String(m || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (u.startsWith("PLACF")) return "PLACF";
+    if (u.startsWith("PETGCF")) return "PETGCF";
+    if (u.startsWith("PACF") || u.startsWith("PA6CF")) return "PACF";
+    if (u.startsWith("PLA")) return "PLA";
+    if (u.startsWith("PETG")) return "PETG";
+    if (u === "ABS" || u === "ASA" || u.startsWith("ABSCF") || u.startsWith("ASACF")) return "ABS_ASA";
+    if (u.startsWith("TPU") || u.startsWith("TPE")) return "TPU";
+    if (u.startsWith("PA")) return "PA";
+    if (u.startsWith("PC")) return "PC";
+    return u;
+  };
+  const isFamilyCompatible = (reqNm, slotObj) => {
+    if (!slotObj) return false;
+    if (isExtMode && slotObj.id === "EXT" && slotObj.nm === "EXTERNAL") return true;
+    return matFamily(reqNm) === matFamily(slotObj.nm);
+  };
+
   function validate() {
-    const bad = reqs.length > 0 && assigns.some((a) => !a);
+    const multiExtBlock = isExtMode && reqs.length > 1;
+    const unassigned = reqs.length > 0 && assigns.some((a) => !a);
+    let mismatchMsg = "";
+    if (!multiExtBlock && !unassigned) {
+      for (let i = 0; i < reqs.length; i++) {
+        const sl = loadedSlotsCache.find((x) => x.id === assigns[i]);
+        if (sl && !isFamilyCompatible(reqs[i].nm, sl)) {
+          mismatchMsg = `Materialabweichung: G-Code benötigt ${reqs[i].mat}, gewählt ist ${sl.mat} – nur gleiche Materialfamilie erlaubt.`;
+          break;
+        }
+      }
+    }
+    const bad = multiExtBlock || unassigned || !!mismatchMsg;
+    if (multiExtBlock) {
+      warnEl.textContent = `Multimaterial-Druck (${reqs.length} Filamente) erfordert das CFS-C – bitte externes Filament entladen, um auf CFS umzuschalten.`;
+    } else if (mismatchMsg) {
+      warnEl.textContent = mismatchMsg;
+    } else {
+      const missingMats = reqs.filter((_, i) => !assigns[i]).map((r) => r.mat).join(", ");
+      warnEl.textContent = `Kein passender Slot für ${missingMats} gefunden – nur gleiche Materialfamilie erlaubt.`;
+    }
     warnEl.style.display = bad ? "block" : "none";
     startBtn.disabled = bad;
     startBtn.style.opacity = bad ? "0.45" : "1";
@@ -102,6 +164,7 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
       return lum > 145 ? "#111827" : "#ffffff";
     };
     reqs = list;
+    loadedSlotsCache = slots;
     const baseMat = (m) => {
       const u = String(m || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       if (u.startsWith("PLACF")) return "PLACF";
@@ -123,8 +186,7 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
     };
     const usedIds = new Set();
     assigns = reqs.map((r) => {
-      const rBase = baseMat(r.nm);
-      const compat = slots.filter((x) => baseMat(x.nm) === rBase);
+      const compat = slots.filter((x) => isFamilyCompatible(r.nm, x));
       if (!compat.length) return "";
       const scored = compat.map((x) => {
         const exactMat = x.nm === r.nm ? 0 : 5000;
@@ -167,7 +229,17 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
       const buildItems = () => {
         ddMenu.innerHTML = "";
         const items = [{ id: "", label: "-- Empty --", rem: "", bg: "#1f222b", fg: "#9ca3af", dashed: true }].concat(
-          slots.map((x) => ({ id: x.id, label: `${x.id} / ${x.mat}`, rem: x.rem || "", bg: x.col, fg: fgFor(x.col), dashed: false }))
+          slots.map((x) => {
+            const ok = isFamilyCompatible(r.nm, x);
+            return {
+              id: x.id,
+              label: ok ? `${x.id} / ${x.mat}` : `${x.id} / ${x.mat} (unpassend)`,
+              rem: x.rem || "",
+              bg: x.col,
+              fg: fgFor(x.col),
+              dashed: !ok
+            };
+          })
         );
         items.forEach((it) => {
           const item = document.createElement("button");
@@ -287,6 +359,7 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
     }
   }
 
+  isExtMode = (typeof window.__isCfsNexusActive === "function") ? !(await window.__isCfsNexusActive()) : false;
   const r = await fetch("/server/files/list?root=gcodes");
   const j = await r.json();
   const files = (j.result || []).sort((a, b) => (b.modified || 0) - (a.modified || 0));
@@ -300,9 +373,11 @@ window.openMapAndPrintModal = async function(prefillPath = "", fromAutoTrigger =
       const m = String(id || "").match(/^(\d+)([A-D])$/i);
       return m ? (parseInt(m.slice(1,2).join(""), 10) - 1) * 4 + (m.slice(2,3).join("").toUpperCase().charCodeAt(0) - 65) : 0;
     };
-    const cmds = reqs.map((rq, i) => {
+    const cmds = isExtMode ? [] : reqs.map((rq, i) => {
       const sid = assigns.slice(i, i + 1).join("");
-      const toolToTn = (t) => `T${Math.floor(t / 4) + 1}${String.fromCharCode(65 + (t % 4))}`; return sid ? `BOX_MODIFY_TN ${toolToTn(rq.t)}=T${String(sid).toUpperCase()}` : "";
+      if (!sid || sid.toUpperCase() === "EXT") return "";
+      const toolToTn = (t) => `T${Math.floor(t / 4) + 1}${String.fromCharCode(65 + (t % 4))}`;
+      return `BOX_MODIFY_TN ${toolToTn(rq.t)}=T${String(sid).toUpperCase()}`;
     }).filter(Boolean);
     const tail = fromAutoTrigger ? "_CFS_CONFIRM_MAP" : `SDCARD_PRINT_FILE FILENAME="${fileSel.value}"`;
     const script = [...cmds, tail].join("\n");

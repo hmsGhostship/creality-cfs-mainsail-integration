@@ -220,17 +220,29 @@
 
   let DB_PRESETS_BY_TYPE = null;
   let DB_ALLOW_CF = false;
+  let DB_ALLOW_GLOW = false;
+  let DB_ALLOW_SOFT = false;
   let DB_EDITOR_AVAILABLE = false;
+
+  function isMaterialAllowedForSlot(materialType, isHolder) {
+    if (isHolder) return true;
+    const t = String(materialType || "").trim().toUpperCase();
+    if (!DB_ALLOW_CF && (/-(CF|GF)\b|CARBON|GLASS/.test(t))) return false;
+    if (!DB_ALLOW_GLOW && t.indexOf("GLOW") !== -1) return false;
+    if (!DB_ALLOW_SOFT && (t.indexOf("TPU 85A") !== -1 || t.indexOf("TPU85A") !== -1 || /\bTPE\b/.test(t))) return false;
+    return true;
+  }
   window.__k1c_reload_mat_db = function loadLiveMaterialDb() {
     var url = "http://" + window.location.hostname + ":8088/api/materials";
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
       if (!data || !data.ok || !Array.isArray(data.items)) return;
       DB_ALLOW_CF = !!(data.settings && data.settings.allow_cf);
+      DB_ALLOW_GLOW = !!(data.settings && data.settings.allow_glow);
+      DB_ALLOW_SOFT = !!(data.settings && data.settings.allow_soft);
       var grouped = {};
       data.items.forEach(function (it) {
         var t = String(it.type || "").trim().toUpperCase();
         if (!t) return;
-        if (!DB_ALLOW_CF && (t.indexOf("-CF") !== -1 || t.indexOf("-GF") !== -1)) return;
         if (!grouped[t]) grouped[t] = [];
         var noz = parseInt(it.nozzle_temp, 10) || 215;
         grouped[t].push({
@@ -350,7 +362,7 @@
       const label = String(boxId) + SLOT_LETTERS[materialIndex];
       const rawState = Number(material.state || 0);
       let name = String(material.name || "").trim();
-      const vendor = String(material.vendor || "").trim();
+      let vendor = String(material.vendor || "").trim();
       let materialType = String(material.type || "").trim().toUpperCase();
       const rfid = String(material.rfid || "").trim();
       
@@ -368,10 +380,24 @@
       
       // Applies when a spool is present without an assigned filament type (e.g. Slot 1D)
       if (hardwareDetected && (stateValue === 0 || materialType === "" || materialType === "-1" || materialType === "NONE")) {
-          materialType = "UNASSIGNED";
-          name = "Please assign in Screen";
-          stateValue = 1; // Zwingt das UI in den aktiven Status
-          present = true;
+          ensureK1cDbLoaded();
+          var midChk = String(material.material_id || rfid || "").trim();
+          var hit = (Array.isArray(window.__k1cCachedDbList) && /^[0-9]{5}$/.test(midChk))
+            ? window.__k1cCachedDbList.find(function(it){ var b = (it && it.base) ? it.base : it; return b && String(b.id || "").trim() === midChk; })
+            : null;
+          if (hit) {
+            var hb = hit.base || hit;
+            materialType = String(hb.meterialType || hb.materialType || hb.type || "ABS").trim();
+            name = String(hb.name || "").trim();
+            vendor = String(hb.brand || vendor || "").trim();
+            stateValue = 1;
+            present = true;
+          } else {
+            materialType = "UNASSIGNED";
+            name = "Please assign in Screen";
+            stateValue = 1; // Zwingt das UI in den aktiven Status
+            present = true;
+          }
       }
 
       const color = present ? normalizeColorHex(material.color) : "";
@@ -405,9 +431,16 @@
     const holderMat = holderBox && Array.isArray(holderBox.materials) && holderBox.materials ? holderBox.materials : {};
     let cachedHolder = null;
     try { cachedHolder = JSON.parse(window.localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
-    const hTypeRaw = String(holderMat.type || (cachedHolder && cachedHolder.type) || "").trim().toUpperCase();
-    const hNameRaw = String(holderMat.name || (cachedHolder && cachedHolder.name) || "").trim();
+    let hTypeRaw = String(holderMat.type || (cachedHolder && cachedHolder.type) || "").trim().toUpperCase();
+    let hNameRaw = String(holderMat.name || (cachedHolder && cachedHolder.name) || "").trim();
     const hVendorRaw = String(holderMat.vendor || (cachedHolder && cachedHolder.vendor) || "").trim();
+    if (hTypeRaw && hTypeRaw !== "NONE" && hTypeRaw !== "-1") {
+      if (!hNameRaw && /\s|\+/.test(hTypeRaw)) {
+        hNameRaw = String(holderMat.type || (cachedHolder && cachedHolder.type) || "").trim();
+      }
+      const mBase = hTypeRaw.match(/\b(PLA-CF|PETG-CF|PA-CF|PA6-CF|ABS-CF|ASA-CF|PET-CF|PPS-CF|PLA-SILK|PLA|PETG|ABS|ASA|TPU|PA|PC|PET|HIPS|PP|PVA|BVOH|PPS)\b/);
+      if (mBase) hTypeRaw = mBase[1];
+    }
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(holderMat.color || (cachedHolder && cachedHolder.color)) : "";
     const hTemps = coerceTemperatureFields(holderMat);
@@ -751,6 +784,10 @@
           },
         },
       };
+      if (!slot.is_holder && !isMaterialAllowedForSlot(normalizedType, false)) {
+        window.alert(normalizedType + " ist in den Material-Editor-Settings nicht für das CFS-C freigegeben (nur externer Spulenhalter).");
+        return;
+      }
       if (slot.is_holder) {
         try {
           window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
@@ -1103,9 +1140,10 @@
   function ensureK1cDbLoaded() {
     if (window.__k1cDbLoading || Array.isArray(window.__k1cCachedDbList)) return;
     window.__k1cDbLoading = true;
-    var edUrl = window.location.protocol + "//" + window.location.hostname + ":8088/api/materials";
-    fetch(edUrl, { cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    var base = window.location.protocol + "//" + window.location.hostname;
+    fetch(base + ":8088/api/materials", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
+      .catch(function () { return fetch(base + ":8089/api/materials", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }); })
       .then(function (d) {
         var lst = (d && Array.isArray(d.items)) ? d.items : [];
         if (lst.length) {
@@ -1212,7 +1250,7 @@
     body.appendChild(colorWrap);
 
     const select = document.createElement("select");
-    MATERIAL_TYPES.filter(function (m) { return DB_ALLOW_CF || (m.indexOf("-CF") === -1 && m.indexOf("-GF") === -1); }).forEach(function (material) {
+    MATERIAL_TYPES.filter(function (m) { return isMaterialAllowedForSlot(m, !!slot.is_holder); }).forEach(function (material) {
       const option = document.createElement("option");
       option.value = material;
       option.textContent = material;
@@ -1565,9 +1603,8 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     sgText.textContent = trSg("sg_btn", "Shaper");
     sgBtn.appendChild(sgText);
     sgBtn.title = trSg("sg_title", "Input Shaper Resonance Graphs (X / Y)");
-    sgBtn.style.display = "none";
+    sgBtn.style.display = "";
     sgBtn.onclick = function () { openShaperGraphsModal(); };
-    fetch(window.location.protocol + "//" + window.location.hostname + ":7125/server/files/config/Helper-Script/restore_input_shapers.cfg").then(function (r) { if (r.ok) sgBtn.style.display = ""; }).catch(function () {});
 
     const mapBtn = document.createElement("button");
     mapBtn.type = "button";
@@ -1807,12 +1844,28 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     return card;
   }
 
+  function getPausedCfsFallbackSlots() {
+    let saved = [];
+    try { saved = JSON.parse(window.localStorage.getItem("k1c_cfs_last_slots") || "[]"); } catch (e) {}
+    if (!Array.isArray(saved) || !saved.length) return [];
+    return saved.map(function (s) {
+      return Object.assign({}, s, { selected: false, cfs_paused: true });
+    });
+  }
+
   function buildStandaloneHolderSlot() {
     let cachedHolder = null;
     try { cachedHolder = JSON.parse(window.localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
-    const hTypeRaw = String((cachedHolder && cachedHolder.type) || "").trim().toUpperCase();
-    const hNameRaw = String((cachedHolder && cachedHolder.name) || "").trim();
+    let hTypeRaw = String((cachedHolder && cachedHolder.type) || "").trim().toUpperCase();
+    let hNameRaw = String((cachedHolder && cachedHolder.name) || "").trim();
     const hVendorRaw = String((cachedHolder && cachedHolder.vendor) || "").trim();
+    if (hTypeRaw && hTypeRaw !== "NONE" && hTypeRaw !== "-1") {
+      if (!hNameRaw && /\s|\+/.test(hTypeRaw)) {
+        hNameRaw = String((cachedHolder && cachedHolder.type) || "").trim();
+      }
+      const mBase = hTypeRaw.match(/\b(PLA-CF|PETG-CF|PA-CF|PA6-CF|ABS-CF|ASA-CF|PET-CF|PPS-CF|PLA-SILK|PLA|PETG|ABS|ASA|TPU|PA|PC|PET|HIPS|PP|PVA|BVOH|PPS)\b/);
+      if (mBase) hTypeRaw = mBase[1];
+    }
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(cachedHolder && cachedHolder.color) : "";
     const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat); const hPresent = (lllSensorInstalled ? lllFilamentDetected : true) || hStaged;
@@ -1857,10 +1910,25 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
         return (x && x.is_holder) ? Object.assign({}, x, hBuilt, { slot: x.slot || "EXT", display_label: x.display_label || "Spool Holder", box_id: typeof x.box_id === "number" ? x.box_id : 0, raw: x.raw || {} }) : x;
       });
     }
-    if (!connected) {
-      incoming = incoming.map(function (x) {
-        return x.is_holder ? x : Object.assign({}, x, { present: false, selected: false, type: "Empty" });
-      });
+    const liveCfs = incoming.filter(function (x) { return x && !x.is_holder && !x.cfs_paused; });
+    const hasRealLiveCfs = liveCfs.some(function (x) {
+      var t = String(x.type || "").trim().toUpperCase();
+      return x.present && t !== "" && t !== "EMPTY" && t !== "UNASSIGNED";
+    });
+    if (connected && !nexuspPaused && hasRealLiveCfs) {
+      try {
+        window.localStorage.setItem("k1c_cfs_last_slots", JSON.stringify(liveCfs));
+      } catch (e) {}
+    } else if (!connected || nexuspPaused || !hasRealLiveCfs) {
+      const pausedSlots = getPausedCfsFallbackSlots();
+      if (pausedSlots.length) {
+        const holderOnly = incoming.filter(function (x) { return x && x.is_holder; });
+        incoming = holderOnly.concat(pausedSlots);
+      } else if (!connected) {
+        incoming = incoming.map(function (x) {
+          return x.is_holder ? x : Object.assign({}, x, { present: false, selected: false, type: "Empty", cfs_paused: true });
+        });
+      }
     }
     latestSlots = incoming;
     latestConnected = !!connected;
@@ -1914,13 +1982,14 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
         if (bestCfs) selectedSlot = bestCfs.slot;
       }
     }
-    gridEl.style.display = hasCfsBox ? "" : "none";
+    const showCfsGrid = hasCfsBox || getPausedCfsFallbackSlots().length > 0;
+    gridEl.style.display = showCfsGrid ? "" : "none";
     const holderWrapEl = document.getElementById("k1c-cfs-holder-wrap");
     if (holderWrapEl) {
       holderWrapEl.innerHTML = "";
-      holderWrapEl.style.marginTop = hasCfsBox ? "10px" : "0";
-      holderWrapEl.style.paddingTop = hasCfsBox ? "10px" : "0";
-      holderWrapEl.style.borderTop = hasCfsBox ? "1px solid rgba(255,255,255,.08)" : "none";
+      holderWrapEl.style.marginTop = showCfsGrid ? "10px" : "0";
+      holderWrapEl.style.paddingTop = showCfsGrid ? "10px" : "0";
+      holderWrapEl.style.borderTop = showCfsGrid ? "1px solid rgba(255,255,255,.08)" : "none";
     }
     const cardEl = document.getElementById(CARD_ID);
     if (cardEl) {
@@ -2021,6 +2090,12 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
         dot.className = "k1c-cfs-loaded-dot";
         dot.title = "Loaded";
         item.appendChild(dot);
+      }
+      if (slot && slot.cfs_paused) {
+        item.style.opacity = "0.42";
+        item.style.filter = "grayscale(50%)";
+        item.style.pointerEvents = "none";
+        item.title = "CFS-C pausiert (Externer Spulenhalter / FLY-LLL Plus aktiv)";
       }
       item.appendChild(edit);
       if (slot.is_holder && holderWrapEl) {
@@ -2409,11 +2484,43 @@ if (!window.__cfsAutoMapPoller) {
       if (Number(st.awaiting) === 1 && st.filename) {
         const active = typeof window.__isCfsNexusActive !== "function" || await window.__isCfsNexusActive();
         if (!active) {
-          await fetch("/printer/gcode/script", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ script: [...(Array.isArray(cd.cmds) ? cd.cmds : []), "SAVE_VARIABLE VARIABLE=cfs_auto_map VALUE=0", "_CFS_CONFIRM_MAP"].join("\n") })
-          });
+          const gateMode = localStorage.getItem("cfs_auto_map_mode") || (localStorage.getItem("cfs_auto_map_modal") === "0" ? "mismatch" : "always");
+          if (gateMode === "off") {
+            await fetch("/printer/gcode/script", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ script: "_CFS_CONFIRM_MAP" })
+            });
+            return;
+          }
+          if (gateMode === "mismatch") {
+            try {
+              const mr = await fetch("/server/files/metadata?filename=" + encodeURIComponent(st.filename));
+              const mj = await mr.json();
+              const meta = mj.result || {};
+              const types = meta.filament_type ? String(meta.filament_type).replace(/[\[\]"]/g, "").split(/[;,]+/).map(x => x.trim().toUpperCase()).filter(Boolean) : [];
+              const usedArr = Array.isArray(meta.filament_used_g) ? meta.filament_used_g : [];
+              const activeCount = usedArr.length ? usedArr.filter(g => Number(g) > 0).length : Math.max(types.length, 1);
+              let ch = null; try { ch = JSON.parse(localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
+              const hType = String((ch && ch.type) || "").trim().toUpperCase();
+              const reqType = (types[0] || "").replace(/[^A-Z0-9]/g, "");
+              const extNorm = hType.replace(/[^A-Z0-9]/g, "");
+              const isSingleMatch = activeCount <= 1 && (!reqType || !extNorm || extNorm === "EXTERNAL" || reqType.startsWith(extNorm) || extNorm.startsWith(reqType));
+              if (isSingleMatch) {
+                window.__cfsAutoMapOpenFor = st.filename;
+                await fetch("/printer/gcode/script", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ script: "_CFS_CONFIRM_MAP" })
+                });
+                return;
+              }
+            } catch (e) {}
+          }
+          if (window.__cfsAutoMapOpenFor !== st.filename && typeof window.openMapAndPrintModal === "function") {
+            window.__cfsAutoMapOpenFor = st.filename;
+            window.openMapAndPrintModal(st.filename, true);
+          }
           return;
         }
         const onlyOnMismatch = localStorage.getItem("cfs_auto_map_modal") === "0";
@@ -3054,8 +3161,18 @@ setInterval(function(){
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
         var es = d && d.ext_spool;
-        var nextStr = (es && Number(es.spool_id) !== 0 && es.type)
-          ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: es.type || "", color: es.color || "", rem_g: Number(es.rem_g || 0) })
+        var esRawType = es && es.type ? String(es.type).trim() : "";
+        var esName = es && es.name ? String(es.name).trim() : "";
+        var esBaseType = esRawType.toUpperCase();
+        if (esBaseType) {
+          var mEs = esBaseType.match(/\b(PLA-CF|PETG-CF|PA-CF|PA6-CF|ABS-CF|ASA-CF|PET-CF|PPS-CF|PLA-SILK|PLA|PETG|ABS|ASA|TPU|PA|PC|PET|HIPS|PP|PVA|BVOH|PPS)\b/);
+          if (mEs) {
+            if (!esName && esBaseType !== mEs[1]) esName = esRawType;
+            esBaseType = mEs[1];
+          }
+        }
+        var nextStr = (es && Number(es.spool_id) !== 0 && esBaseType)
+          ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: esBaseType, name: esName, color: es.color || "", rem_g: Number(es.rem_g || 0) })
           : "";
         var curStr = window.localStorage.getItem("k1c_cfs_holder_cache") || "";
         // Keep a manual Spool Holder entry when Spoolman has no spool assigned.

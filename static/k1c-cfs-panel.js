@@ -58,10 +58,14 @@
   let reconnectTimer = null;
   let latestSlots = [];
   let hasCfsBox = false;
-  let lllSensorInstalled = false;
+  let clusterModules = { cfs_enabled: true, ext_spool_enabled: true, lll_plus_enabled: true, spoolman_enabled: true };
+  function modOn(v) { return v !== false && v !== "false" && v !== 0 && v !== "0"; }
+  let lllSensorInstalled = null;
   let lllFilamentDetected = false;
   let extFilamentDetected = false;
   let nexuspPaused = false;
+  let activeLoadedCfsSlot = "";
+  let klipperMacroBusy = false;
   let latestConnected = false;
   let latestHumidity = null;
   let latestTemp = null;
@@ -428,7 +432,23 @@
     const holderBox = materialBoxes.find(function (box) {
       return box && typeof box === "object" && box.type === 1;
     });
-    const holderMat = holderBox && Array.isArray(holderBox.materials) && holderBox.materials ? holderBox.materials : {};
+    const rawHolderMat = (holderBox && Array.isArray(holderBox.materials) && holderBox.materials[0]) ? holderBox.materials[0] : {};
+    const holderMat = rawHolderMat;
+    if (holderBox && Array.isArray(holderBox.materials) && holderBox.materials[0] && (!holderMat.type || String(holderMat.type).trim() === "" || String(holderMat.type).trim().toUpperCase() === "NONE")) {
+      try { window.localStorage.removeItem("k1c_cfs_holder_cache"); } catch (e) {}
+    }
+    if (holderMat && holderMat.type && String(holderMat.type).trim() !== "" && String(holderMat.type).trim().toUpperCase() !== "NONE") {
+      try {
+        window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
+          type: String(holderMat.type || "").trim().toUpperCase(),
+          name: String(holderMat.name || "").trim(),
+          vendor: String(holderMat.vendor || "").trim(),
+          color: normalizeColorHex(holderMat.color),
+          rfid: String(holderMat.rfid || "").trim(),
+          auto_rfid: true
+        }));
+      } catch (e) {}
+    }
     let cachedHolder = null;
     try { cachedHolder = JSON.parse(window.localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
     let hTypeRaw = String(holderMat.type || (cachedHolder && cachedHolder.type) || "").trim().toUpperCase();
@@ -444,12 +464,15 @@
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(holderMat.color || (cachedHolder && cachedHolder.color)) : "";
     const hTemps = coerceTemperatureFields(holderMat);
-    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat); const hPresent = (lllSensorInstalled ? lllFilamentDetected : true) || hStaged;
+    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat);
+    const hPresent = lllSensorInstalled ? (lllFilamentDetected || hStaged) : (nexuspPaused && !anyCfsSelected && (extFilamentDetected || hStaged));
     const anyCfsSelected = SLOT_LETTERS.some(function (l) {
       const d = defaults[String(boxId) + l] || defaults["1" + l];
       return d && d.selected;
     });
-    const hLoaded = (lllSensorInstalled ? lllFilamentDetected : extFilamentDetected) && !anyCfsSelected;
+    const hLoaded = lllSensorInstalled
+      ? !!(lllFilamentDetected && extFilamentDetected && !anyCfsSelected && !activeLoadedCfsSlot)
+      : !!(nexuspPaused && !anyCfsSelected && !activeLoadedCfsSlot && extFilamentDetected);
     const holderSlot = {
       slot: "EXT",
       display_label: "Spool Holder",
@@ -596,7 +619,7 @@
             startExternalActionFromFeedState(latestFeedState);
           }
         }
-        if (Object.prototype.hasOwnProperty.call(parsed, "boxsInfo")) {
+        if (Object.prototype.hasOwnProperty.call(parsed, "boxsInfo")) { window.__lastBoxsInfo = parsed.boxsInfo;
           const extracted = extractSlots(parsed);
           latestHumidity = extracted.humidity;
           latestTemp = extracted.temp;
@@ -658,8 +681,10 @@
 
   function updateHumidity(humidity, temp) {
     if (!humidityLabelEl) return;
-    const humidityValue = humidity === null || humidity === undefined || humidity === "" ? "--" : Math.round(Number(humidity));
-    const tempValue = temp === null || temp === undefined || temp === "" ? "--" : Math.round(Number(temp));
+    if (humidity === null || humidity === undefined || humidity === "") return;
+    const humidityValue = Math.round(Number(humidity));
+    if (temp === null || temp === undefined || temp === "") return;
+    const tempValue = Math.round(Number(temp));
     humidityLabelEl.textContent = humidityValue + "%";
     if (tempLabelEl) {
       tempLabelEl.textContent = tempValue + "C";
@@ -689,6 +714,20 @@
         source: "machine",
       };
       actionSlot = previousSelectedSlot || "__machine__";
+      render(latestSlots, latestConnected);
+      return;
+    }
+
+    if (feedState >= 1 && feedState <= 3) {
+      pendingAction = {
+        type: "feed",
+        kind: "holder_machine",
+        targetSlot: "EXT",
+        previousSelectedSlot: previousSelectedSlot || "EXT",
+        startedAt: Date.now(),
+        source: "machine",
+      };
+      actionSlot = "EXT";
       render(latestSlots, latestConnected);
       return;
     }
@@ -729,32 +768,125 @@
         } catch (e) {}
         const targetTemp = purgeTemp || Number(slot.temp_max || slot.temp_min || (preset && preset.temp_max) || 240) || 240;
         if (action === "feed") {
+          try {
+            const st0 = await queryKlipperObject("filament_switch_sensor%20filament_sensor");
+            const ext0 = st0 && st0.result && st0.result.status && st0.result.status["filament_switch_sensor filament_sensor"] && st0.result.status["filament_switch_sensor filament_sensor"].filament_detected;
+            if (!ext0) {
+              pendingAction = {
+                type: "feed",
+                kind: "lll_push",
+                source: "holder",
+                targetSlot: slot.slot,
+                previousSelectedSlot: slot.slot,
+                startedAt: Date.now(),
+              };
+              actionSlot = slot.slot;
+              render(latestSlots, latestConnected);
+              await runKlipperCommand('SET_FILAMENT_SENSOR SENSOR=filament_sensor ENABLE=1\nRESPOND MSG="Spool Holder: Pushing filament from FLY-LLL Plus to extruder..."\nRUN_SHELL_COMMAND CMD=lll_push_cmd');
+              const fStart = Date.now();
+              while (Date.now() - fStart < 25000) {
+                await new Promise(r => setTimeout(r, 400));
+                const st1 = await queryKlipperObject("filament_switch_sensor%20filament_sensor");
+                const ext1 = st1 && st1.result && st1.result.status && st1.result.status["filament_switch_sensor filament_sensor"] && st1.result.status["filament_switch_sensor filament_sensor"].filament_detected;
+                if (ext1) break;
+              }
+            }
+          } catch (e) {}
+          pendingAction = {
+            type: "feed",
+            kind: "feed",
+            source: "holder",
+            targetSlot: slot.slot,
+            previousSelectedSlot: slot.slot,
+            startedAt: Date.now(),
+          };
+          actionSlot = slot.slot;
+          render(latestSlots, latestConnected);
           const gcode = [
-            "RESPOND MSG=\"Spool Holder: Heating nozzle to " + targetTemp + "C & extruding 60mm...\"",
+            "RESPOND MSG=\"Spool Holder: Heating nozzle to " + targetTemp + "C & extruding 85mm...\"",
             "M109 S" + targetTemp,
             "M83",
-            "G1 E60 F240",
+            "G1 E85 F240",
+            "M400",
             "G92 E0",
             "RESPOND MSG=\"Spool Holder: Feed / purge complete.\""
           ].join("\n");
           await runKlipperCommand(gcode);
         } else if (action === "retract") {
+          const stRet0 = await queryKlipperObject("filament_switch_sensor%20filament_sensor&filament_switch_sensor%20lll_plus_sensor");
+          const extRet0 = !!(stRet0 && stRet0.result && stRet0.result.status && stRet0.result.status["filament_switch_sensor filament_sensor"] && stRet0.result.status["filament_switch_sensor filament_sensor"].filament_detected);
+          const lllRet0 = !!(stRet0 && stRet0.result && stRet0.result.status && stRet0.result.status["filament_switch_sensor lll_plus_sensor"] && stRet0.result.status["filament_switch_sensor lll_plus_sensor"].filament_detected);
+          if (!extRet0 && !lllRet0) {
+            await runKlipperCommand('RESPOND MSG="Spool Holder: Ejecting parked filament from FLY-LLL Plus..."');
+            await fetch(location.protocol + "//" + location.hostname + ":8088/api/lll_cmd?cmd=retract", { method: "POST" }).catch(function () {});
+            return;
+          }
+          pendingAction = {
+            type: "retract",
+            kind: "retract",
+            source: "holder",
+            targetSlot: slot.slot,
+            previousSelectedSlot: slot.slot,
+            startedAt: Date.now(),
+          };
+          actionSlot = slot.slot;
+          render(latestSlots, latestConnected);
           const gcode = [
             "RESPOND MSG=\"Spool Holder: Heating nozzle to " + targetTemp + "C & retracting from extruder...\"",
             "M109 S" + targetTemp,
             "M83",
             "G1 E5 F200",
             "G1 E-85 F600",
+            "M400",
             "G92 E0",
             "M104 S0",
+            "M400",
             "RESPOND MSG=\"Spool Holder: Retracted from extruder!\""
           ].join("\n");
           await runKlipperCommand(gcode);
+          // Warten, bis Klipper (M109 + G1 E-85 + M400) wirklich fertig ist (max. 180s)
+          const waitStart = Date.now();
+          await new Promise(r => setTimeout(r, 1500));
+          while (Date.now() - waitStart < 180000) {
+            try {
+              const st = await queryKlipperObject("idle_timeout&filament_switch_sensor%20filament_sensor");
+              const idle = st && st.result && st.result.status && st.result.status.idle_timeout && st.result.status.idle_timeout.state;
+              const filDet = st && st.result && st.result.status && st.result.status["filament_switch_sensor filament_sensor"] && st.result.status["filament_switch_sensor filament_sensor"].filament_detected;
+              if (idle !== "Printing" && filDet === false) break;
+              if (idle === "Ready" || idle === "Idle") break;
+            } catch (e) {}
+            await new Promise(r => setTimeout(r, 600));
+          }
+          // Erst jetzt den FLY-LLL Plus bis hinter [SW2-LLL-OUT / PD7] zurückziehen und in der Kachel anzeigen
+          pendingAction = {
+            type: "retract",
+            kind: "lll_retract",
+            source: "holder",
+            targetSlot: slot.slot,
+            previousSelectedSlot: slot.slot,
+            startedAt: Date.now(),
+          };
+          actionSlot = slot.slot;
+          render(latestSlots, latestConnected);
+          await runKlipperCommand('RESPOND MSG="Spool Holder: Retracting filament behind [SW2-LLL-OUT / PD7]..."\nRUN_SHELL_COMMAND CMD=lll_clear_outlet_cmd');
+          const rStart = Date.now();
+          while (Date.now() - rStart < 25000) {
+            await new Promise(r => setTimeout(r, 400));
+            try {
+              const stR = await queryKlipperObject("filament_switch_sensor%20lll_plus_sensor");
+              const lllR = stR && stR.result && stR.result.status && stR.result.status["filament_switch_sensor lll_plus_sensor"] && stR.result.status["filament_switch_sensor lll_plus_sensor"].filament_detected;
+              if (lllR === false) break;
+            } catch (e) {}
+          }
         }
       } catch (error) {
         window.alert("Spool Holder " + action + " failed: " + (error.message || String(error)));
       } finally {
+        cfsIsMoving = false;
+        pendingAction = null;
         actionSlot = "";
+        latestFeedState = 0;
+        latestFeedStateAt = Date.now();
         render(latestSlots, latestConnected);
       }
       return;
@@ -784,15 +916,16 @@
           },
         },
       };
-      if (!slot.is_holder && !isMaterialAllowedForSlot(normalizedType, false)) {
-        window.alert(normalizedType + " ist in den Material-Editor-Settings nicht für das CFS-C freigegeben (nur externer Spulenhalter).");
+      var slotType = String((slot && slot.type) || "").trim().toUpperCase();
+      if (!slot.is_holder && slotType && !isMaterialAllowedForSlot(slotType, false)) {
+        window.alert(slotType + " ist in den Material-Editor-Settings nicht für das CFS-C freigegeben (nur externer Spulenhalter).");
         return;
       }
       if (slot.is_holder) {
         try {
           window.localStorage.setItem("k1c_cfs_holder_cache", JSON.stringify({
-            type: normalizedType, vendor: String(draft.vendor || "").trim(),
-            name: String(draft.name || "").trim(), color: String(draft.color || "").trim()
+            type: slotType, vendor: String((slot && slot.vendor) || "").trim(),
+            name: String((slot && slot.name) || "").trim(), color: String((slot && slot.color) || "").trim()
           }));
         } catch (e) {}
       }
@@ -1196,7 +1329,7 @@
     }
     // For CFS slots, slot.rfid holds the material code (e.g. "01001"), set on any
     // manually assigned spool: it does not mean an RFID tag was read.
-    return boxInfoHasRfid(boxInfoForSlot(slot));
+    return false;
   }
 
   function openEditModal(slot) {
@@ -1849,7 +1982,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     try { saved = JSON.parse(window.localStorage.getItem("k1c_cfs_last_slots") || "[]"); } catch (e) {}
     if (!Array.isArray(saved) || !saved.length) return [];
     return saved.map(function (s) {
-      return Object.assign({}, s, { selected: false, cfs_paused: true });
+      return Object.assign({}, s, { selected: false, cfs_paused: nexuspPaused });
     });
   }
 
@@ -1868,17 +2001,20 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     }
     const hHasMat = hTypeRaw !== "" && hTypeRaw !== "NONE" && hTypeRaw !== "-1";
     const hColor = hHasMat ? normalizeColorHex(cachedHolder && cachedHolder.color) : "";
-    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat); const hPresent = (lllSensorInstalled ? lllFilamentDetected : true) || hStaged;
+    const hStaged = !!(cachedHolder && Number(cachedHolder.spool_id) !== 0 && hHasMat);
     const anyCfsSelected = latestSlots.some(function (x) { return !x.is_holder && x.selected; });
-    const hLoaded = hPresent && extFilamentDetected && !anyCfsSelected;
+    const hPresent = lllSensorInstalled ? (lllFilamentDetected || hStaged) : (nexuspPaused && !anyCfsSelected && (extFilamentDetected || hStaged));
+    const hLoaded = lllSensorInstalled
+      ? !!(lllFilamentDetected && extFilamentDetected && !anyCfsSelected && !activeLoadedCfsSlot)
+      : !!(nexuspPaused && !anyCfsSelected && !activeLoadedCfsSlot && extFilamentDetected);
     return {
       slot: "EXT",
       display_label: "Spool Holder",
       is_holder: true,
       box_id: 0,
       material_index: -1,
-      state: hPresent ? 1 : 0,
-      status: hPresent ? (hHasMat ? "Ready" : "Loaded") : "Empty",
+      state: hLoaded ? 1 : 0,
+      status: hLoaded ? (hHasMat ? "Ready" : "Loaded") : (hPresent ? "Standby" : "Empty"),
       present: hPresent,
       selected: hLoaded,
       rfid: hStaged ? "1" : "",
@@ -1897,10 +2033,17 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     };
   }
 
+  window.__k1cForceRender = function () { render(latestSlots.filter(function (x) { return !x.is_holder; }), latestConnected); };
   function render(slots, connected) {
     if (!gridEl) return;
 
     let incoming = Array.isArray(slots) ? slots.slice() : [];
+    if (activeLoadedCfsSlot) {
+      incoming = incoming.map(function (x) {
+        if (!x || x.is_holder) return x;
+        return Object.assign({}, x, { selected: x.slot === activeLoadedCfsSlot });
+      });
+    }
     if (!incoming.some(function (x) { return x && x.is_holder; })) {
       incoming = [buildStandaloneHolderSlot()].concat(incoming);
     } else {
@@ -1919,7 +2062,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       try {
         window.localStorage.setItem("k1c_cfs_last_slots", JSON.stringify(liveCfs));
       } catch (e) {}
-    } else if (!connected || nexuspPaused || !hasRealLiveCfs) {
+    } else if (nexuspPaused || !hasRealLiveCfs) {
       const pausedSlots = getPausedCfsFallbackSlots();
       if (pausedSlots.length) {
         const holderOnly = incoming.filter(function (x) { return x && x.is_holder; });
@@ -1949,19 +2092,30 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       : null;
     let actionLocked = !!pendingAction;
 
-    if (pendingAction) {
+    if (pendingAction && pendingAction.source !== "holder") {
+      const feedStillBusy = (typeof latestFeedState === "number" && latestFeedState >= 1 && latestFeedState <= 3)
+        || ((typeof latestFeedState === "number" && latestFeedState >= 101 && latestFeedState <= 115)
+          && (Date.now() - Number(latestFeedStateAt || 0) < 8000))
+        || klipperMacroBusy;
       let completed = false;
-      if (pendingAction.kind === "retract") {
-        completed = !!previousSlotState && !previousSlotState.selected;
-      } else if (!pendingAction.targetSlot && pendingAction.source === "machine") {
-        const anySelectedSlot = latestSlots.find(function (s) { return s.selected; });
-        if (pendingAction.previousSelectedSlot) {
-          completed = !!anySelectedSlot && anySelectedSlot.slot !== pendingAction.previousSelectedSlot;
+      if (!feedStillBusy) {
+        if (pendingAction.kind === "holder_machine") {
+          completed = !(typeof latestFeedState === "number" && latestFeedState >= 1 && latestFeedState <= 3);
+        } else if (pendingAction.kind === "retract") {
+          completed = !!previousSlotState && !previousSlotState.selected;
+        } else if (!pendingAction.targetSlot && pendingAction.source === "machine") {
+          const anySelectedSlot = latestSlots.find(function (s) { return s.selected; });
+          if (pendingAction.previousSelectedSlot) {
+            completed = !!anySelectedSlot && (
+              anySelectedSlot.slot !== pendingAction.previousSelectedSlot ||
+              (Date.now() - Number(pendingAction.startedAt || 0) > 2500)
+            );
+          } else {
+            completed = !!anySelectedSlot;
+          }
         } else {
-          completed = !!anySelectedSlot;
+          completed = !!targetSlotState && targetSlotState.selected;
         }
-      } else {
-        completed = !!targetSlotState && targetSlotState.selected;
       }
       if (completed) {
         actionSlot = "";
@@ -1982,11 +2136,13 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
         if (bestCfs) selectedSlot = bestCfs.slot;
       }
     }
-    const showCfsGrid = hasCfsBox || getPausedCfsFallbackSlots().length > 0;
+    const showCfsGrid = (modOn(clusterModules.cfs_enabled)) && (hasCfsBox || getPausedCfsFallbackSlots().length > 0);
     gridEl.style.display = showCfsGrid ? "" : "none";
+    const showHolder = (modOn(clusterModules.ext_spool_enabled));
     const holderWrapEl = document.getElementById("k1c-cfs-holder-wrap");
     if (holderWrapEl) {
       holderWrapEl.innerHTML = "";
+      holderWrapEl.style.display = showHolder ? "" : "none";
       holderWrapEl.style.marginTop = showCfsGrid ? "10px" : "0";
       holderWrapEl.style.paddingTop = showCfsGrid ? "10px" : "0";
       holderWrapEl.style.borderTop = showCfsGrid ? "1px solid rgba(255,255,255,.08)" : "none";
@@ -2004,7 +2160,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
 
     latestSlots.forEach(function (slot) {
       const item = document.createElement("div");
-      const isHolderInactive = !!(slot.is_holder && slot.present && !slot.selected); item.className = "k1c-cfs-item" + ((selectedSlot === slot.slot && !isHolderInactive) ? " active" : "") + (!slot.present ? " empty" : ""); if (isHolderInactive) { item.style.opacity = "0.48"; item.style.filter = "saturate(0.75)"; }
+      const isHolderInactive = false; item.className = "k1c-cfs-item" + ((selectedSlot === slot.slot && !isHolderInactive) ? " active" : "") + (!slot.present ? " empty" : ""); if (isHolderInactive) { item.style.opacity = "0.48"; item.style.filter = "saturate(0.75)"; }
       item.style.setProperty("--spool-color", normalizeColor(slot.color));
       if (slot.present) {
         item.onclick = function () {
@@ -2079,19 +2235,52 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       };
 
       item.appendChild(main);
-      const slotIsPending = actionLocked && !!pendingAction && (pendingAction.targetSlot === slot.slot || pendingAction.previousSelectedSlot === slot.slot);
+      const slotIsPending = actionLocked && !!pendingAction && (
+        pendingAction.targetSlot === slot.slot ||
+        pendingAction.previousSelectedSlot === slot.slot
+      );
       if (slotIsPending) {
         const spinner = document.createElement("div");
         spinner.className = "k1c-cfs-loading-dot";
         spinner.title = "Running";
         item.appendChild(spinner);
+        var _tP = window.__k1cI18n ? __k1cI18n.t : function (k) { return k; };
+        var phaseKey = "extruding";
+        if (pendingAction && pendingAction.kind === "holder_machine") {
+          if (latestFeedState === 1) phaseKey = "heating";
+          else if (latestFeedState === 2) phaseKey = "extruding";
+          else if (latestFeedState === 3) phaseKey = "finishing";
+        } else if (pendingAction && pendingAction.kind === "lll_push") {
+          phaseKey = "lll_push";
+        } else if (pendingAction && pendingAction.kind === "lll_retract") {
+          phaseKey = "lll_retract";
+        } else if (pendingAction && pendingAction.kind === "retract") {
+          phaseKey = "retracting";
+        }
+        var phaseTxt = _tP(phaseKey);
+        if (!phaseTxt || phaseTxt === phaseKey) {
+          phaseTxt = phaseKey === "lll_push" ? "LLL Feeding..." : (phaseKey === "lll_retract" ? "LLL Retracting..." : (phaseKey === "heating" ? "Heating..." : (phaseKey === "retracting" ? "Retracting..." : (phaseKey === "finishing" ? "Finishing..." : "Extruding..."))));
+        }
+        var phaseColor = phaseKey === "lll_push" ? "#22d3ee" : (phaseKey === "lll_retract" ? "#f472b6" : (phaseKey === "heating" ? "#fb923c" : (phaseKey === "retracting" ? "#c084fc" : (phaseKey === "finishing" ? "#2dd4bf" : "#60a5fa"))));
+        spinner.style.background = phaseColor;
+        spinner.style.boxShadow = "0 0 8px " + phaseColor;
+        item.style.boxShadow = "inset 0 0 0 1.5px " + phaseColor + "99";
+        const pBadge = document.createElement("span");
+        pBadge.textContent = phaseTxt;
+        pBadge.style.cssText = "position:absolute;top:7px;right:24px;font-size:10px;font-weight:700;color:" + phaseColor + ";letter-spacing:0.03em;line-height:1;pointer-events:none;";
+        item.appendChild(pBadge);
       } else if (slot.selected) {
         const dot = document.createElement("div");
         dot.className = "k1c-cfs-loaded-dot";
-        dot.title = "Loaded";
+        dot.title = window.__k1cI18n ? __k1cI18n.t("loaded_badge") : "Loaded";
         item.appendChild(dot);
+        item.style.boxShadow = "inset 0 0 0 1.5px rgba(34, 197, 94, 0.75)";
+        const badge = document.createElement("span");
+        badge.textContent = window.__k1cI18n ? __k1cI18n.t("loaded_badge") : "Loaded";
+        badge.style.cssText = "position:absolute;top:7px;right:24px;font-size:10px;font-weight:700;color:#4ade80;letter-spacing:0.03em;line-height:1;pointer-events:none;";
+        item.appendChild(badge);
       }
-      if (slot && slot.cfs_paused) {
+      if (false && slot && slot.cfs_paused) {
         item.style.opacity = "0.42";
         item.style.filter = "grayscale(50%)";
         item.style.pointerEvents = "none";
@@ -2112,16 +2301,20 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
     // detects filament and no CFS-C slot is loaded (manually fed external spool).
     const holderSlotData = latestSlots.find(function (s) { return s.is_holder; });
     const holderInHead = !!(holderSlotData && holderSlotData.selected);
-    const holderReady = lllSensorInstalled
-      ? !!(isHolderSelected && nexuspPaused && lllFilamentDetected && extFilamentDetected)
+    const holderCanFeed = lllSensorInstalled
+      ? !!(isHolderSelected && (isPresent || lllFilamentDetected) && !activeLoadedCfsSlot)
+      : !!(isHolderSelected && nexuspPaused && !activeLoadedCfsSlot);
+    const holderCanRetract = lllSensorInstalled
+      ? !!(isHolderSelected && (isPresent || extFilamentDetected || lllFilamentDetected) && !activeLoadedCfsSlot)
       : !!(isHolderSelected && extFilamentDetected && holderInHead);
+    const holderReady = holderCanRetract;
     // A CFS-C retract with an external filament in the head ends in FR0122
     // ("current material unknown"): retract it from the Spool Holder instead.
     const extInHeadNoLll = !lllSensorInstalled && holderInHead;
     const matrixBlock = isHolderSelected ? !holderReady : (col1CollisionLock || extInHeadNoLll);
     if (feedBtnEl) {
-      const allowHolderFeed = holderReady;
-      feedBtnEl.disabled = actionLocked || !!actionSlot || matrixBlock || (!allowHolderFeed && isLoaded) || !isPresent;
+      const allowHolderFeed = holderCanFeed;
+      feedBtnEl.disabled = actionLocked || !!actionSlot || (isHolderSelected && !allowHolderFeed);
       var feedIconEl = feedBtnEl.querySelector("svg");
       var feedTextEl = feedBtnEl.querySelector("span");
       var externalFeedPending = !!pendingAction
@@ -2133,13 +2326,14 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
         if (externalFeedPending) {
           feedTextEl.innerHTML = '<span class="k1c-cfs-action-loading"><span class="k1c-cfs-action-loading-dot"></span><span>Loading</span></span>';
         } else {
-          feedTextEl.textContent = (selectedSlotData && selectedSlotData.is_holder) ? "Extrude" : ((isPresent && currentLoadedSlotName && !isLoaded) ? "Switch" : "Extrude");
+          var _t = window.__k1cI18n ? window.__k1cI18n.t : function (k) { return k === "switch" ? "Switch" : "Extrude"; };
+          feedTextEl.textContent = (selectedSlotData && selectedSlotData.is_holder) ? _t("extrude") : ((isPresent && currentLoadedSlotName && !isLoaded) ? _t("switch") : _t("extrude"));
         }
       }
     }
     if (configBtnEl) configBtnEl.disabled = actionLocked;
-    if (dbBtnEl) dbBtnEl.disabled = actionLocked;
-    if (retractBtnEl) retractBtnEl.disabled = actionLocked || !!actionSlot || matrixBlock || !isPresent;
+    if (dbBtnEl) dbBtnEl.disabled = false;
+    if (retractBtnEl) retractBtnEl.disabled = actionLocked || !!actionSlot || (isHolderSelected && !holderReady);
 
     updateStatus(connected);
     updateHumidity(latestHumidity, latestTemp);
@@ -2147,7 +2341,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
 
   async function pollHolderSensors() {
     try {
-      const res = await queryKlipperObject("filament_switch_sensor%20lll_plus_sensor&filament_switch_sensor%20filament_sensor&gcode_macro%20_LLL_WATCHER_STATE");
+      const res = await queryKlipperObject("filament_switch_sensor%20lll_plus_sensor&filament_switch_sensor%20filament_sensor&gcode_macro%20_LLL_WATCHER_STATE&box&idle_timeout&extruder");
       const st = (res && res.result && res.result.status) || {};
       // Klipper also returns objects that do not exist, as an empty {}: test a
       // field, not the key, or a removed FLY-LLL Plus looks installed and empty
@@ -2155,7 +2349,7 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       const has = function (key, field) {
         return !!st[key] && Object.prototype.hasOwnProperty.call(st[key], field);
       };
-      const hasLll = has("filament_switch_sensor lll_plus_sensor", "filament_detected");
+      const hasLll = (modOn(clusterModules.lll_plus_enabled)) && has("filament_switch_sensor lll_plus_sensor", "filament_detected");
       const lllDet = hasLll ? !!st["filament_switch_sensor lll_plus_sensor"].filament_detected : false;
       const extDet = has("filament_switch_sensor filament_sensor", "filament_detected")
         ? !!st["filament_switch_sensor filament_sensor"].filament_detected
@@ -2165,12 +2359,30 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       const nPaused = hasWatcher
         ? (Number(st["gcode_macro _LLL_WATCHER_STATE"].nexusp_paused) === 1)
         : false;
-      if (hasLll !== lllSensorInstalled || lllDet !== lllFilamentDetected || extDet !== extFilamentDetected || nPaused !== nexuspPaused) {
+      let detectedCfsSlot = "";
+      const boxObj = st.box || {};
+      ["1", "2", "3", "4"].forEach(function (bNum) {
+        const tObj = boxObj["T" + bNum];
+        const fil = tObj && typeof tObj.filament === "string" ? tObj.filament.trim().toUpperCase() : "";
+        if (!detectedCfsSlot && ["A", "B", "C", "D"].indexOf(fil) >= 0) {
+          detectedCfsSlot = bNum + fil;
+        }
+      });
+      const idleState = (st.idle_timeout && st.idle_timeout.state) ? String(st.idle_timeout.state) : "";
+      const extTemp = (st.extruder && typeof st.extruder.temperature === "number") ? st.extruder.temperature : 0;
+      const extTarg = (st.extruder && typeof st.extruder.target === "number") ? st.extruder.target : 0;
+      const kBusy = (idleState === "Printing") || (extTarg > 50 && Math.abs(extTarg - extTemp) > 4);
+      if (hasLll !== lllSensorInstalled || lllDet !== lllFilamentDetected || extDet !== extFilamentDetected || nPaused !== nexuspPaused || detectedCfsSlot !== activeLoadedCfsSlot || kBusy !== klipperMacroBusy) {
+        klipperMacroBusy = kBusy;
         const wasPaused = nexuspPaused;
         lllSensorInstalled = hasLll;
         lllFilamentDetected = lllDet;
         extFilamentDetected = extDet;
         nexuspPaused = nPaused;
+        activeLoadedCfsSlot = detectedCfsSlot;
+        if (!lllDet && !extDet && !(window.localStorage.getItem("k1c_cfs_holder_cache") || "").includes("spool_id")) {
+          try { window.localStorage.removeItem("k1c_cfs_holder_cache"); } catch (e) {}
+        }
         if (wasPaused && !nexuspPaused && selectedSlot === "HOLDER") {
           const firstCfs = latestSlots.find(function (x) { return !x.is_holder && x.present; }) || latestSlots.find(function (x) { return !x.is_holder; });
           if (firstCfs) selectedSlot = firstCfs.slot;
@@ -2184,15 +2396,17 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
           : [buildStandaloneHolderSlot()].concat(latestSlots);
         latestSlots = baseList.map(function (item) {
           if (!item.is_holder) return item;
-          const hPresent = lllSensorInstalled ? lllFilamentDetected : true;
           const anyCfs = baseList.some(function (x) { return !x.is_holder && x.selected; });
-          const hLoaded = (lllSensorInstalled ? lllFilamentDetected : extFilamentDetected) && !anyCfs;
+          const hPresent = lllSensorInstalled ? (lllFilamentDetected || cType !== "") : (nexuspPaused && !anyCfs && (extFilamentDetected || cType !== ""));
+          const hLoaded = lllSensorInstalled
+            ? !!(lllFilamentDetected && extFilamentDetected && !anyCfs && !activeLoadedCfsSlot)
+            : !!(nexuspPaused && !anyCfs && !activeLoadedCfsSlot && extFilamentDetected);
           const knownType = (item.type && item.type !== "Empty" && item.type !== "External") ? item.type : cType;
           const hasMat = knownType !== "";
           return Object.assign({}, item, {
             present: hPresent,
-            state: hPresent ? 1 : 0,
-            status: hPresent ? (hasMat ? "Ready" : "Loaded") : "Empty",
+            state: hLoaded ? 1 : 0,
+            status: hLoaded ? (hasMat ? "Ready" : "Loaded") : (hPresent ? "Standby" : "Empty"),
             selected: hLoaded,
             type: hPresent ? (hasMat ? knownType : "External") : "Empty",
             color: (hPresent && (cColor || (item.color && item.color !== "#64748b"))) ? (cColor || item.color) : "#64748b",
@@ -2366,13 +2580,25 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
   // CORRECTLY POSITIONED: The CFS-C Live Status Bar (Globally accessible)
   // =========================================================================
   let cfsIsMoving = false;
+  let nexuspPausedUntil = 0;
 
   function pollCfsCStatus() {
+    if (typeof nexuspPaused !== 'undefined' && nexuspPaused) return;
+    if (Date.now() < nexuspPausedUntil) return;
     const urlDb = "/nexusp-api/server/database/item?namespace=color_box&key=box_info";
     const urlKlipper = "/printer/objects/query?idle_timeout";
 
     Promise.all([
-      fetch(urlDb).then(r => r.json()),
+      fetch(urlDb).then(r => {
+        if (!r.ok) {
+          if (r.status === 502 || r.status === 503 || r.status === 504) {
+            nexuspPausedUntil = Date.now() + 60000;
+          }
+          throw new Error("nexusp offline (" + r.status + ")");
+        }
+        nexuspPausedUntil = 0;
+        return r.json();
+      }),
       fetch(urlKlipper).then(r => r.json())
     ])
     .then(([dbData, klipperData]) => {
@@ -2459,7 +2685,9 @@ window.__isCfsNexusActive = async function() {
     if (watcher && Number(watcher.nexusp_paused) === 1) return false;   // nexusp paused: external spool mode
     const lll = st["filament_switch_sensor lll_plus_sensor"];
     if (lll && lll.filament_detected) return false;                     // filament in the FLY-LLL Plus
-    return !!(st.box && String(st.box.state || "").toLowerCase() === "connect");
+    const boxState = String((st.box && st.box.state) || "").toLowerCase();
+    if (!boxState) return true;
+    return boxState === "connect" || boxState === "connected" || boxState === "online";
   } catch (e) {
     return true;
   }
@@ -2505,7 +2733,24 @@ if (!window.__cfsAutoMapPoller) {
               const hType = String((ch && ch.type) || "").trim().toUpperCase();
               const reqType = (types[0] || "").replace(/[^A-Z0-9]/g, "");
               const extNorm = hType.replace(/[^A-Z0-9]/g, "");
-              const isSingleMatch = activeCount <= 1 && (!reqType || !extNorm || extNorm === "EXTERNAL" || reqType.startsWith(extNorm) || extNorm.startsWith(reqType));
+              const parseHex6 = (c) => {
+                const h = String(c || "").replace(/^#/, "").trim().toUpperCase();
+                return /^[0-9A-F]{6}$/.test(h) ? h : "";
+              };
+              const reqCols = Array.isArray(meta.filament_colors)
+                ? meta.filament_colors
+                : (meta.filament_colors ? String(meta.filament_colors).split(/[;,]+/) : []);
+              const reqHex = parseHex6(reqCols[0]);
+              const extHex = parseHex6(ch && ch.color);
+              let colorMatch = true;
+              if (reqHex && extHex) {
+                const dr = parseInt(reqHex.slice(0,2),16) - parseInt(extHex.slice(0,2),16);
+                const dg = parseInt(reqHex.slice(2,4),16) - parseInt(extHex.slice(2,4),16);
+                const db = parseInt(reqHex.slice(4,6),16) - parseInt(extHex.slice(4,6),16);
+                colorMatch = (dr*dr + dg*dg + db*db) <= 3600;
+              }
+              const matMatch = !reqType || !extNorm || extNorm === "EXTERNAL" || reqType.startsWith(extNorm) || extNorm.startsWith(reqType);
+              const isSingleMatch = activeCount <= 1 && matMatch && colorMatch;
               if (isSingleMatch) {
                 window.__cfsAutoMapOpenFor = st.filename;
                 await fetch("/printer/gcode/script", {
@@ -2523,8 +2768,13 @@ if (!window.__cfsAutoMapPoller) {
           }
           return;
         }
-        const onlyOnMismatch = localStorage.getItem("cfs_auto_map_modal") === "0";
-        if (onlyOnMismatch) {
+        const _gm = localStorage.getItem("cfs_auto_map_mode") || (localStorage.getItem("cfs_auto_map_modal") === "0" ? "mismatch" : "always");
+        if (_gm === "off") {
+          window.__cfsAutoMapOpenFor = st.filename;
+          await fetch("/printer/gcode/script", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ script: "_CFS_CONFIRM_MAP" }) });
+          return;
+        }
+        if (_gm === "mismatch") {
           try {
             const cr = await fetch("/cfs-gate/check?filename=" + encodeURIComponent(st.filename), { cache: "no-store" });
             if (cr.ok) {
@@ -2579,7 +2829,77 @@ if (!window.__cfsAutoMapInitSynced) {
 window.__cfsShouldOpenMap = async function(fn) {
   const mode = localStorage.getItem("cfs_auto_map_mode") || (localStorage.getItem("cfs_auto_map_modal") === "0" ? "mismatch" : "always");
   if (mode === "off") return false;
-  if (typeof window.__isCfsNexusActive === "function" && !(await window.__isCfsNexusActive())) return false;
+  if (typeof window.__isCfsNexusActive !== "function" || (await window.__isCfsNexusActive())) {
+    if (mode !== "mismatch") return true;
+    try {
+      const cr = await fetch("/cfs-gate/check?filename=" + encodeURIComponent(fn), { cache: "no-store" });
+      if (cr.ok) {
+        const cd = await cr.json();
+        if (cd && cd.match === true) return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+  if (typeof window.__isCfsNexusActive === "function" && !(await window.__isCfsNexusActive())) {
+    if (mode !== "mismatch") return true;
+    try {
+      const mr = await fetch("/server/files/metadata?filename=" + encodeURIComponent(fn));
+      const mj = await mr.json();
+      const meta = mj.result || {};
+      const types = meta.filament_type ? String(meta.filament_type).replace(/[\[\]"]/g, "").split(/[;,]+/).map(x => x.trim().toUpperCase()).filter(Boolean) : [];
+      const usedArr = Array.isArray(meta.filament_used_g) ? meta.filament_used_g : [];
+      const activeCount = usedArr.length ? usedArr.filter(g => Number(g) > 0).length : Math.max(types.length, 1);
+
+      let ch = null;
+      try { ch = JSON.parse(localStorage.getItem("k1c_cfs_holder_cache") || "null"); } catch (e) {}
+
+      let extLoaded = false;
+      if (!ch || (!ch.type && !ch.color)) {
+        try {
+          const spoolHost = window.location.hostname || "192.168.178.191";
+          const er = await fetch("http://" + spoolHost + ":8088/api/ext_spool", { cache: "no-store" });
+          if (er.ok) {
+            const ed = await er.json();
+            const es = ed && ed.ext_spool;
+            if (es && (Number(es.prev_spool_id) > 0 || Number(es.rem_g) > 0)) {
+              extLoaded = true;
+              ch = { type: es.type || "", color: es.color || "" };
+            }
+          }
+        } catch (e) {}
+      }
+
+      const hType = String((ch && ch.type) || "").trim().toUpperCase();
+      const reqType = (types[0] || "").replace(/[^A-Z0-9]/g, "");
+      const extNorm = hType.replace(/[^A-Z0-9]/g, "");
+      const parseHex6 = (c) => {
+        const h = String(c || "").replace(/^#/, "").trim().toUpperCase();
+        return /^[0-9A-F]{6}$/.test(h) ? h : "";
+      };
+      const reqCols = Array.isArray(meta.filament_colors)
+        ? meta.filament_colors
+        : (meta.filament_colors ? String(meta.filament_colors).split(/[;,]+/) : []);
+      const reqHex = parseHex6(reqCols[0]);
+      const extHex = parseHex6(ch && ch.color);
+      let colorMatch = true;
+      if (reqHex && extHex) {
+        const dr = parseInt(reqHex.slice(0,2),16) - parseInt(extHex.slice(0,2),16);
+        const dg = parseInt(reqHex.slice(2,4),16) - parseInt(extHex.slice(2,4),16);
+        const db = parseInt(reqHex.slice(4,6),16) - parseInt(extHex.slice(4,6),16);
+        colorMatch = (dr*dr + dg*dg + db*db) <= 3600;
+      }
+      const matMatch = !reqType || !extNorm || extNorm === "EXTERNAL" || reqType.endsWith(extNorm) || extNorm.endsWith(reqType) || reqType.startsWith(extNorm) || extNorm.startsWith(reqType);
+      const isSingleMatch = activeCount <= 1 && matMatch && colorMatch;
+
+      // Harte Sperre: Bei belegtem Spulenhalter im Mismatch-Modus nicht auf CFS-Einschub/Dialog eskalieren,
+      // wenn der Job zum eingelegten Spulenhalter passt.
+      if (extLoaded && isSingleMatch) return false;
+
+      return !isSingleMatch;
+    } catch (e) {
+      return true;
+    }
+  }
   if (mode !== "mismatch") return true;
   try {
     // On a match, the material editor has already sent the BOX_MODIFY_TN mapping to Klipper.
@@ -3106,18 +3426,22 @@ if (!window.__cfsHttpStartInterceptor) {
           spoolmanBtnHtml +
         '</div>';
 
+      var cleanHost = host.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0] || window.location.hostname;
+      var smPort = String(cfg.spoolman_port || "7912").trim() || "7912";
+      var editorUrl = "http://" + cleanHost + ":8088/";
+      var realSmUrl = "http://" + cleanHost + ":" + smPort;
       var edBtn = banner.querySelector("#k1c-sm-btn-editor");
       if (edBtn) {
         edBtn.onclick = function (e) {
           e.stopPropagation();
-          window.open(baseUrl + "/", "_blank");
+          window.open(editorUrl, "_blank");
         };
       }
       var webBtn = banner.querySelector("#k1c-sm-btn-web");
       if (webBtn && isOnline) {
         webBtn.onclick = function (e) {
           e.stopPropagation();
-          window.open(spoolmanUrl, "_blank");
+          window.open(realSmUrl, "_blank");
         };
       }
     } catch (e) {} finally { __smBannerBusy = false; }
@@ -3160,6 +3484,13 @@ setInterval(function(){
     fetch(window.location.protocol + "//" + window.location.hostname + ":8088/api/ext_spool")
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
+        if (d && d.modules && typeof d.modules === "object") {
+          var modChanged = (clusterModules.cfs_enabled !== d.modules.cfs_enabled) || (clusterModules.ext_spool_enabled !== d.modules.ext_spool_enabled) || (clusterModules.lll_plus_enabled !== d.modules.lll_plus_enabled) || (clusterModules.spoolman_enabled !== d.modules.spoolman_enabled);
+          clusterModules = Object.assign({}, clusterModules, d.modules); window.__k1cClusterModules = clusterModules;
+          var smB = document.getElementById("k1c-sm-banner");
+          if (smB && !modOn(clusterModules.spoolman_enabled)) smB.style.display = "none";
+          if (modChanged && typeof window.__k1cForceRender === "function") window.__k1cForceRender();
+        }
         var es = d && d.ext_spool;
         var esRawType = es && es.type ? String(es.type).trim() : "";
         var esName = es && es.name ? String(es.name).trim() : "";
@@ -3171,7 +3502,7 @@ setInterval(function(){
             esBaseType = mEs[1];
           }
         }
-        var nextStr = (es && Number(es.spool_id) !== 0 && esBaseType)
+        var nextStr = (es && (Number(es.spool_id) !== 0 || es.brand) && esBaseType)
           ? JSON.stringify({ spool_id: Number(es.spool_id), vendor: es.brand || "", type: esBaseType, name: esName, color: es.color || "", rem_g: Number(es.rem_g || 0) })
           : "";
         var curStr = window.localStorage.getItem("k1c_cfs_holder_cache") || "";

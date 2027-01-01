@@ -66,6 +66,7 @@
   let nexuspPaused = false;
   let activeLoadedCfsSlot = "";
   let klipperMacroBusy = false;
+  let klipperOpPhase = "";
   let latestConnected = false;
   let latestHumidity = null;
   let latestTemp = null;
@@ -2257,6 +2258,10 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
           phaseKey = "lll_retract";
         } else if (pendingAction && pendingAction.kind === "retract") {
           phaseKey = "retracting";
+        } else if (pendingAction && pendingAction.kind === "heating") {
+          phaseKey = "heating";
+        } else if (pendingAction && pendingAction.kind === "extruding") {
+          phaseKey = "extruding";
         }
         var phaseTxt = _tP(phaseKey);
         if (!phaseTxt || phaseTxt === phaseKey) {
@@ -2372,8 +2377,21 @@ var SVG_L={de:["Frequenz (Hz)","Resonanzspektrum"],fr:["Fréquence (Hz)","Spectr
       const idleState = (st.idle_timeout && st.idle_timeout.state) ? String(st.idle_timeout.state) : "";
       const extTemp = (st.extruder && typeof st.extruder.temperature === "number") ? st.extruder.temperature : 0;
       const extTarg = (st.extruder && typeof st.extruder.target === "number") ? st.extruder.target : 0;
-      const kBusy = (idleState === "Printing") || (extTarg > 50 && Math.abs(extTarg - extTemp) > 4);
-      if (hasLll !== lllSensorInstalled || lllDet !== lllFilamentDetected || extDet !== extFilamentDetected || nPaused !== nexuspPaused || detectedCfsSlot !== activeLoadedCfsSlot || kBusy !== klipperMacroBusy) {
+      const rawOpPhase = (st["gcode_macro _LLL_WATCHER_STATE"] && typeof st["gcode_macro _LLL_WATCHER_STATE"].op_phase === "string")
+        ? st["gcode_macro _LLL_WATCHER_STATE"].op_phase.trim()
+        : "";
+      const kBusy = (idleState === "Printing") || (extTarg > 50 && Math.abs(extTarg - extTemp) > 4) || (rawOpPhase !== "");
+      if (rawOpPhase !== "") {
+        if (!pendingAction || pendingAction.source === "external_klipper") {
+          pendingAction = { type: rawOpPhase, kind: rawOpPhase, targetSlot: "EXT", previousSelectedSlot: "EXT", startedAt: Date.now(), source: "external_klipper" };
+          actionSlot = "EXT";
+        }
+      } else if (pendingAction && pendingAction.source === "external_klipper") {
+        pendingAction = null;
+        actionSlot = "";
+      }
+      if (hasLll !== lllSensorInstalled || lllDet !== lllFilamentDetected || extDet !== extFilamentDetected || nPaused !== nexuspPaused || detectedCfsSlot !== activeLoadedCfsSlot || kBusy !== klipperMacroBusy || rawOpPhase !== klipperOpPhase) {
+        klipperOpPhase = rawOpPhase;
         klipperMacroBusy = kBusy;
         const wasPaused = nexuspPaused;
         lllSensorInstalled = hasLll;
